@@ -1,0 +1,14 @@
+// The one toolchain for people, CI and AI agents (plan P1.0 T17, D8).
+// The parent folder is mounted, so the sibling repositories (tools/pins.tsv) and arena-oss sit at ../ as on the host.
+{
+  "name": "arena-oss",
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "workspaceMount": "source=${localWorkspaceFolder}/..,target=/workspaces,type=bind",
+  "workspaceFolder": "/workspaces/arena-oss",
+  // Testcontainers start their containers on the host's Docker.
+  "features": {
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1.10.3": { "moby": false }
+  },
+  "remoteUser": "vscode",
+  "postCreateCommand": "make doctor"
+}
