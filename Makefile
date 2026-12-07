@@ -6,6 +6,11 @@ include tools/versions.env
 
 export PATH := $(CURDIR)/.tools/bin:$(CURDIR)/.tools/go/bin:$(CURDIR)/.tools/node/bin:$(PATH)
 export GOTOOLCHAIN := local
+# The .NET SDK and Kiota (arena-oss's C# contract clients, plan P1.2 T01): no telemetry, first-run text or hints.
+export DOTNET_CLI_TELEMETRY_OPTOUT := 1
+export DOTNET_NOLOGO := 1
+export DOTNET_SKIP_FIRST_TIME_EXPERIENCE := 1
+export KIOTA_TUTORIAL_ENABLED := false
 
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
@@ -27,13 +32,22 @@ sources: ## Nothing to do: arena-oss cites no pinned Flux sources
 sources-check: ## Nothing to do: arena-oss cites no pinned Flux sources
 	@echo "sources-check: nothing to do in arena-oss"
 
-gen: ## Generate code from contract/ (P1.2 T01)
-	@if [[ -f buf.gen.yaml ]]; then buf generate; else echo "gen: nothing to generate yet (P1.2 T01)"; fi
+KIOTA := kiota generate -l CSharp --clean-output --exclude-backward-compatible --log-level Warning
+
+gen: ## Generate from contract/openapi: JSON Schemas, the Go client and server, the TypeScript and C# clients (P1.2 T01)
+	go run ./tools/genschema
+	cd contract/agentapi && go tool oapi-codegen -config oapi-codegen.yaml ../openapi/agent.yaml
+	cd contract/controlapi && go tool oapi-codegen -config oapi-codegen.yaml ../openapi/control.yaml
+	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s gen
+	$(KIOTA) -d contract/openapi/agent.yaml -o contract/csharp/Generated/Agent -c AgentClient -n FluxArena.Contract.Agent >/dev/null
+	$(KIOTA) -d contract/openapi/control.yaml -o contract/csharp/Generated/Control -c ControlClient -n FluxArena.Contract.Control >/dev/null
 
 gen-check: gen ## Fail if make gen changes any file
 	@if [[ -n "$$(git status --porcelain)" ]]; then git status --short; echo "gen-check: make gen changed files; commit them"; exit 1; fi
 
-lint: ## golangci-lint
+lint: ## vacuum on the contract's specs (every warning fails), golangci-lint
+	for spec in contract/openapi/agent.yaml contract/openapi/control.yaml; do \
+	  vacuum lint -r contract/openapi/vacuum.yaml --fail-severity warn -d --no-banner --no-style "$$spec" || exit 1; done
 	golangci-lint run ./...
 
 test: ## Unit and conformance tests (MOD= for one component)
@@ -51,9 +65,11 @@ ui-visual: ## Nothing to do: no UI in arena-oss
 ui-a11y: ## Nothing to do: no UI in arena-oss
 	@echo "ui-a11y: no UI in arena-oss"
 
-build: ## Build the commands (cli, agent) into bin/
+build: ## Build the commands (cli, agent) into bin/, and the contract's TypeScript and C# clients
 	@if compgen -G 'cli/*.go' >/dev/null || compgen -G 'agent/cmd/*/*.go' >/dev/null; then go build -o bin/ ./...; \
 	else echo "build: no binaries yet (P1.2)"; fi
+	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s build
+	dotnet build contract/csharp -c Release -v quiet
 
 check: doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build
 	@echo "check: passed; the branch may be pushed"

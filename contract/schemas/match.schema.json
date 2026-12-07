@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Arena Contract 1.0: match.json",
+  "type": "object",
+  "description": "The current match (also published as `match.schema.json`). The agent writes it to\n`/data/.arena/match.json` (via `match.json.tmp` and a rename) and returns it from `GET /v1/allocation`.\n",
+  "required": ["contract", "seq", "slotId", "matchId", "matchToken", "port", "containerPort", "players", "allocatedAt", "maxDurationS"],
+  "properties": {
+    "contract": {
+      "$ref": "#/$defs/ContractVersion"
+    },
+    "seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1,
+      "description": "Increases with every allocation in the slot, so a game that resets in memory can tell a new match from a re-read."
+    },
+    "slotId": {
+      "type": "string"
+    },
+    "matchId": {
+      "type": "string"
+    },
+    "matchToken": {
+      "type": "string",
+      "description": "Signed; authorises results and grants for this match, and expires with it."
+    },
+    "build": {
+      "type": "string",
+      "description": "The build's image reference."
+    },
+    "region": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "The public port players connect to."
+    },
+    "containerPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "The port the game listens on for this match."
+    },
+    "mode": {
+      "type": "string"
+    },
+    "map": {
+      "type": "string"
+    },
+    "config": {
+      "type": "object",
+      "description": "The matchmaker's or remote config's payload, passed through as-is."
+    },
+    "players": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Player"
+      }
+    },
+    "backfill": {
+      "type": "boolean",
+      "description": "Whether the match takes players after it starts."
+    },
+    "allocatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "maxDurationS": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The build's maximum match length; the match ends at the latest then."
+    }
+  },
+  "$defs": {
+    "ContractVersion": {
+      "type": "string",
+      "description": "A contract version, `\u003cmajor\u003e.\u003cminor\u003e`.",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "examples": ["1.0"]
+    },
+    "Player": {
+      "type": "object",
+      "description": "A player of the match, with the seat token they join with.",
+      "required": ["playerId", "seat"],
+      "properties": {
+        "playerId": {
+          "type": "string"
+        },
+        "partyId": {
+          "type": "string"
+        },
+        "team": {
+          "type": "integer"
+        },
+        "seat": {
+          "type": "string",
+          "description": "The player's join (seat) token; the game passes it to `players/joined`."
+        },
+        "attrs": {
+          "type": "object",
+          "description": "Matchmaking attributes, passed through as-is."
+        }
+      }
+    }
+  }
+}

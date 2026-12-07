@@ -1,0 +1,5 @@
+{ "contract": "1.0", "level": 2, "controlPort": 7071,
+  "capabilities": ["drain", "rooms", "kick", "broadcast", "config.reload", "loglevel", "metrics", "commands"],
+  "commands": [{ "name": "give-item", "schema": { "type": "object", "properties": { "playerId": {"type": "string"}, "item": {"type": "string"} } } }],
+  "rooms": { "max": 1 },
+  "sdk": "go/1.4.0" }

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Arena Contract 1.0: hello reply",
+  "type": "object",
+  "description": "The agent's answer to `hello` (also published as `hello-reply.schema.json`).",
+  "required": ["slotId", "contract", "level", "accepted", "heartbeatMs"],
+  "properties": {
+    "slotId": {
+      "type": "string"
+    },
+    "contract": {
+      "$ref": "#/$defs/ContractVersion"
+    },
+    "level": {
+      "$ref": "#/$defs/Level"
+    },
+    "accepted": {
+      "type": "array",
+      "description": "The capabilities the agent turned on.",
+      "items": {
+        "$ref": "#/$defs/Capability"
+      }
+    },
+    "heartbeatMs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The heartbeat interval."
+    },
+    "secretPath": {
+      "type": "string",
+      "description": "Where the slot secret for the control API is, such as `/data/.arena/secret`."
+    }
+  },
+  "$defs": {
+    "ContractVersion": {
+      "type": "string",
+      "description": "A contract version, `\u003cmajor\u003e.\u003cminor\u003e`.",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "examples": ["1.0"]
+    },
+    "Level": {
+      "type": "integer",
+      "description": "Contract level: 0 compatible, 1 integrated, 2 controllable, 3 framework.",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "Capability": {
+      "type": "string",
+      "description": "A named capability. Known in 1.0: `drain`, `rooms`, `kick`, `broadcast`, `pause`, `config.reload`,\n`loglevel`, `metrics`, `commands`, `capacity`, `multiroom`, `snapshot`, `restore`, `replay`, `spectate`,\n`profile`, `tls.reload`, `restart`. Unknown names are ignored, so newer games run against older agents.\n",
+      "minLength": 1
+    }
+  }
+}

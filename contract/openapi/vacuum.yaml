@@ -1,0 +1,7 @@
+# Lint rules for the contract's specs (arena plan P1.2 T01, D8): vacuum's recommended rules, every warning an error
+# (`make lint` runs vacuum with --fail-severity warn), except per-property examples. The contract's examples are whole
+# documents from FluxArena Architecture, which contract_test.go validates against the schemas; values invented for
+# each property would add nothing the descriptions do not say.
+extends: [[vacuum:oas, recommended]]
+rules:
+  oas3-missing-example: off

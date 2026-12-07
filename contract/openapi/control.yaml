@@ -1,0 +1,639 @@
+openapi: 3.1.0
+info:
+  title: Arena Contract — control API
+  version: 1.0.0
+  summary: The API a level 2+ game serves to its agent (agent → game).
+  description: |
+    Arena Contract 1.0, control API (FluxArena Architecture › Game server contract › Control API). The game serves it
+    on the `controlPort` it declared in `hello` (default 7071), on the bridge network or loopback, never in the app's
+    published ports. Calls start in the admin console or a central service, travel as NATS requests on
+    `slot.<id>.control`, and the agent makes the HTTP call. Timeout 5 s; `GET`s and idempotent `POST`s are retried
+    twice.
+
+    Every call carries `Authorization: Bearer <slot secret>`, the 32 bytes in `/data/.arena/secret`; the game rejects
+    anything else with `401`. Each endpoint needs the capability named in its `x-capability`, declared in `hello`
+    (`health` needs level 2). Both sides ignore fields they do not know.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: "http://{game}:{controlPort}/v1"
+    variables:
+      game:
+        default: fluxgame_app
+        description: The game container's name, `flux<component>_<app>`.
+      controlPort:
+        default: "7071"
+security:
+  - slotSecret: []
+tags:
+  - name: health
+  - name: lifecycle
+    description: Drain and restart.
+  - name: rooms
+    description: Live rooms and moderation.
+  - name: operations
+    description: Configuration, logging, metrics, commands and profiling.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [health]
+      x-capability: level 2
+      summary: Report the process's health; polled every 15 s.
+      description: "`degraded` lowers the slot's score in the node book."
+      responses:
+        "200":
+          description: Health.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /drain:
+    post:
+      operationId: drain
+      tags: [lifecycle]
+      x-capability: drain
+      summary: Take no new matches, finish the current ones by the deadline, then report `match/ended`.
+      requestBody:
+        description: The drain deadline.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Drain" }
+      responses:
+        "202": { description: Draining. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: cancelDrain
+      tags: [lifecycle]
+      x-capability: drain
+      summary: Cancel a drain, after a late extension of the slot's term.
+      responses:
+        "204": { description: No longer draining. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /restart:
+    post:
+      operationId: restart
+      tags: [lifecycle]
+      x-capability: restart
+      summary: Exit with code 0 after the current match, or at once with `now`; FluxOS restarts the container.
+      requestBody:
+        description: Why, and whether at once.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Restart" }
+      responses:
+        "202": { description: The game will exit. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms:
+    get:
+      operationId: listRooms
+      tags: [rooms]
+      x-capability: rooms
+      summary: List the live rooms.
+      responses:
+        "200":
+          description: The rooms.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Room" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/end:
+    post:
+      operationId: endRoom
+      tags: [rooms]
+      x-capability: rooms
+      summary: End a room's match.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      requestBody:
+        description: Why the match is ended.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndRoom" }
+      responses:
+        "202": { description: The match is ending. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/kick:
+    post:
+      operationId: kickPlayer
+      tags: [rooms]
+      x-capability: kick
+      summary: Remove a player from a room, optionally banning them from it.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      requestBody:
+        description: The player, the reason and an optional ban.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Kick" }
+      responses:
+        "204": { description: Removed. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/broadcast:
+    post:
+      operationId: broadcast
+      tags: [rooms]
+      x-capability: broadcast
+      summary: Show a notice to everyone in a room.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      requestBody:
+        description: The notice and its severity.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Broadcast" }
+      responses:
+        "204": { description: Sent. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/pause:
+    post:
+      operationId: pauseRoom
+      tags: [rooms]
+      x-capability: pause
+      summary: Pause a room.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      responses:
+        "204": { description: Paused. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/resume:
+    post:
+      operationId: resumeRoom
+      tags: [rooms]
+      x-capability: pause
+      summary: Resume a paused room.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      responses:
+        "204": { description: Resumed. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/snapshot:
+    get:
+      operationId: snapshotRoom
+      tags: [rooms]
+      x-capability: snapshot
+      summary: The room's state, for migration and crash forensics (at most 64 MB).
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      responses:
+        "200":
+          description: The state, in the game's own format.
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream, maxLength: 67108864 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/restore:
+    post:
+      operationId: restoreRoom
+      tags: [rooms]
+      x-capability: restore
+      summary: Start a room from another slot's snapshot, when its node is demoted.
+      requestBody:
+        description: The snapshot and the match it belongs to.
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [state, match]
+              properties:
+                state:
+                  type: string
+                  contentMediaType: application/octet-stream
+                  description: The snapshot from `GET /v1/rooms/{roomId}/snapshot`.
+                match:
+                  $ref: "#/components/schemas/MatchContext"
+            encoding:
+              match:
+                contentType: application/json
+      responses:
+        "200":
+          description: The restored room.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roomId]
+                properties:
+                  roomId: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/replay:
+    get:
+      operationId: replayRoom
+      tags: [rooms]
+      x-capability: replay
+      summary: The room's replay, streamed in chunks.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      responses:
+        "200":
+          description: The replay, in the game's own format.
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /rooms/{roomId}/spectate:
+    post:
+      operationId: spectateRoom
+      tags: [rooms]
+      x-capability: spectate
+      summary: Admit a spectator, behind a delay.
+      parameters: [{ $ref: "#/components/parameters/RoomId" }]
+      requestBody:
+        description: The viewer to admit.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewerId]
+              properties:
+                viewerId: { type: string }
+      responses:
+        "200":
+          description: Where and how the spectator connects.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Spectate" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NoRoom" }
+        default: { $ref: "#/components/responses/Error" }
+  /config/reload:
+    post:
+      operationId: reloadConfig
+      tags: [operations]
+      x-capability: config.reload
+      summary: Apply remote configuration without a redeploy.
+      requestBody:
+        description: The configuration and its version.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfigReload" }
+      responses:
+        "200":
+          description: Whether the game applied it.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied]
+                properties:
+                  applied: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /log-level:
+    put:
+      operationId: setLogLevel
+      tags: [operations]
+      x-capability: loglevel
+      summary: Change the log level for a while; it reverts after `ttlS`.
+      requestBody:
+        description: The level and how long it lasts.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogLevel" }
+      responses:
+        "204": { description: Changed. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [operations]
+      x-capability: metrics
+      summary: Prometheus metrics, scraped every 15 s (at most 2,000 series per slot).
+      responses:
+        "200":
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /commands/{name}:
+    post:
+      operationId: runCommand
+      tags: [operations]
+      x-capability: commands
+      summary: Run a custom admin command declared in `hello`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The command's name, as declared in `hello`.
+          schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]*$" }
+      requestBody:
+        description: The command's input.
+        required: true
+        content:
+          application/json:
+            schema:
+              description: A body matching the schema the game declared for the command.
+      responses:
+        "200":
+          description: The command's result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    description: Whatever the command returns.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: No such command.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /debug/profile:
+    get:
+      operationId: getProfile
+      tags: [operations]
+      x-capability: profile
+      summary: A pprof profile, for on-call; audited like `nodectl` exec.
+      parameters:
+        - name: kind
+          in: query
+          required: true
+          description: The profile, such as `cpu`, `heap`, `goroutine`, `block` or `mutex`.
+          schema: { type: string }
+        - name: s
+          in: query
+          required: false
+          description: Seconds to sample, for `cpu`.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The pprof file.
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+  /tls/reload:
+    post:
+      operationId: reloadTLS
+      tags: [operations]
+      x-capability: tls.reload
+      summary: Load a rotated slot certificate without dropping matches.
+      requestBody:
+        description: Where the new certificate and key are.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TLSReload" }
+      responses:
+        "204": { description: Loaded. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    slotSecret:
+      type: http
+      scheme: bearer
+      description: The slot secret from `/data/.arena/secret`.
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      description: The room's ID, as `GET /v1/rooms` lists it.
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: No slot secret, or the wrong one.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NoRoom:
+      description: No such room.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Error:
+      description: An error, with a 4xx or 5xx status.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    # Error, ContractVersion, Player and MatchContext are copies of agent.yaml's, so each spec stands alone;
+    # TestSharedSchemasMatch fails if they differ.
+    Error:
+      type: object
+      description: Every error response of the contract.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: A stable, machine-readable code, such as `unsupported_contract`.
+            message:
+              type: string
+              description: A human-readable explanation.
+    ContractVersion:
+      type: string
+      description: A contract version, `<major>.<minor>`.
+      pattern: "^[0-9]+\\.[0-9]+$"
+      examples: ["1.0"]
+    Player:
+      type: object
+      description: A player of the match, with the seat token they join with.
+      required: [playerId, seat]
+      properties:
+        playerId: { type: string }
+        partyId: { type: string }
+        team: { type: integer }
+        seat:
+          type: string
+          description: The player's join (seat) token; the game passes it to `players/joined`.
+        attrs:
+          type: object
+          description: Matchmaking attributes, passed through as-is.
+    MatchContext:
+      type: object
+      description: |
+        The current match (also published as `match.schema.json`). The agent writes it to
+        `/data/.arena/match.json` (via `match.json.tmp` and a rename) and returns it from `GET /v1/allocation`.
+      required: [contract, seq, slotId, matchId, matchToken, port, containerPort, players, allocatedAt, maxDurationS]
+      properties:
+        contract: { $ref: "#/components/schemas/ContractVersion" }
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Increases with every allocation in the slot, so a game that resets in memory can tell a new match from a re-read.
+        slotId: { type: string }
+        matchId: { type: string }
+        matchToken:
+          type: string
+          description: Signed; authorises results and grants for this match, and expires with it.
+        build:
+          type: string
+          description: The build's image reference.
+        region: { type: string }
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The public port players connect to.
+        containerPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The port the game listens on for this match.
+        mode: { type: string }
+        map: { type: string }
+        config:
+          type: object
+          description: The matchmaker's or remote config's payload, passed through as-is.
+        players:
+          type: array
+          items: { $ref: "#/components/schemas/Player" }
+        backfill:
+          type: boolean
+          description: Whether the match takes players after it starts.
+        allocatedAt:
+          type: string
+          format: date-time
+        maxDurationS:
+          type: integer
+          minimum: 1
+          description: The build's maximum match length; the match ends at the latest then.
+    Health:
+      type: object
+      description: The process's health and load.
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        rooms: { type: integer, minimum: 0 }
+        players: { type: integer, minimum: 0 }
+        tickMsP99:
+          type: number
+          minimum: 0
+          description: The 99th percentile of the server tick duration, in milliseconds.
+    Drain:
+      type: object
+      description: How long the game has to finish its matches.
+      required: [deadlineS]
+      properties:
+        deadlineS:
+          type: integer
+          minimum: 0
+          description: Seconds until the current matches must have ended.
+    Restart:
+      type: object
+      description: Why the game should restart, and whether at once.
+      properties:
+        reason: { type: string }
+        now:
+          type: boolean
+          default: false
+          description: Exit at once instead of after the current match.
+    Room:
+      type: object
+      description: A live room.
+      required: [roomId, state]
+      properties:
+        roomId: { type: string }
+        matchId: { type: string }
+        state:
+          type: string
+          description: The room's state in the game's terms, such as `waiting`, `running` or `ending`.
+        players: { type: integer, minimum: 0 }
+        startedAt:
+          type: string
+          format: date-time
+    EndRoom:
+      type: object
+      description: Why the match is ended.
+      properties:
+        reason: { type: string }
+    Kick:
+      type: object
+      description: The player to remove, and for how long they may not rejoin.
+      required: [playerId]
+      properties:
+        playerId: { type: string }
+        reason: { type: string }
+        banS:
+          type: integer
+          minimum: 0
+          description: Seconds the player may not rejoin the room; 0 or absent for none.
+    Broadcast:
+      type: object
+      description: A notice for everyone in a room.
+      required: [message]
+      properties:
+        message: { type: string }
+        severity:
+          type: string
+          enum: [info, warning, critical]
+          default: info
+    Spectate:
+      type: object
+      description: Where and how a spectator connects.
+      required: [port, token, delayS]
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        token: { type: string }
+        delayS: { type: integer, minimum: 0 }
+    ConfigReload:
+      type: object
+      description: A configuration to apply live.
+      required: [version, config]
+      properties:
+        version: { type: string }
+        config:
+          type: object
+          description: The configuration to apply.
+    LogLevel:
+      type: object
+      description: A temporary log level.
+      required: [level, ttlS]
+      properties:
+        level:
+          type: string
+          description: Such as `debug`, `info`, `warn` or `error`.
+        ttlS:
+          type: integer
+          minimum: 1
+          description: Seconds until the previous level returns.
+    TLSReload:
+      type: object
+      description: The rotated certificate and key to load.
+      required: [certPath, keyPath]
+      properties:
+        certPath: { type: string }
+        keyPath: { type: string }

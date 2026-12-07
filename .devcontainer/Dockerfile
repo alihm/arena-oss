@@ -4,7 +4,8 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0
 
 ENV PATH=/opt/arena-tools/bin:/opt/arena-tools/go/bin:/opt/arena-tools/node/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
-    GOTOOLCHAIN=local
+    GOTOOLCHAIN=local \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 KIOTA_TUTORIAL_ENABLED=false
 
 # gcc for the race detector (make test runs -race); Ubuntu's packages, fixed by the pinned base image's release.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*

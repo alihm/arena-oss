@@ -1,2 +1,5 @@
 .tools/
 bin/
+node_modules/
+contract/csharp/bin/
+contract/csharp/obj/

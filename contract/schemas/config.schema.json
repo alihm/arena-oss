@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Arena Contract 1.0: config.json",
+  "type": "object",
+  "description": "The build's game configuration and secrets (also published as `config.schema.json`, the shape of\n`/data/.arena/config.json`).\n",
+  "required": ["version", "settings", "secrets"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Changes whenever the settings or secrets change; opaque to the game."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Non-secret settings, as the studio set them."
+    },
+    "secrets": {
+      "type": "object",
+      "description": "Secret values by name.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

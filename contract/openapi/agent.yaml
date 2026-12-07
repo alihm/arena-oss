@@ -1,0 +1,625 @@
+openapi: 3.1.0
+info:
+  title: Arena Contract — agent API
+  version: 1.0.0
+  summary: The API the game calls on its agent (game → agent).
+  description: |
+    Arena Contract 1.0, agent API (FluxArena Architecture › Game server contract › Agent API). The game finds the agent
+    at `AGENT_URL`, or at `http://fluxagent_${FLUX_APP_NAME}:7070` when `AGENT_URL` is unset (arena plan P1.2 D2).
+
+    HTTP/1.1 with JSON bodies. There is no authentication: the API is reachable only from the app's bridge network,
+    and every call is scoped to the agent's one slot. Both sides ignore fields they do not know, so minor versions of
+    the contract only add optional fields, endpoints and capabilities.
+
+    Levels: level 1 games call every endpoint marked level 1; `events` needs level 2, `capacity` level 3.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: "{agentUrl}/v1"
+    variables:
+      agentUrl:
+        default: http://fluxagent_app:7070
+        description: The value of `AGENT_URL`.
+tags:
+  - name: lifecycle
+    description: Handshake, readiness, allocation and heartbeats.
+  - name: players
+    description: Players joining and leaving a match.
+  - name: match
+    description: The end of a match.
+  - name: slot
+    description: Read-only facts about the slot and its configuration.
+  - name: telemetry
+    description: Logs and custom events.
+paths:
+  /hello:
+    post:
+      operationId: hello
+      tags: [lifecycle]
+      summary: Declare the game's contract version, level and capabilities (level 1).
+      description: |
+        Called once per process start, before `ready`. The agent answers with the level and capabilities it accepted:
+        the highest level whose required capabilities are all declared and certified for the build. Without a `hello`
+        within 60 s of the container starting, the slot runs the game at level 0.
+      requestBody:
+        description: The contract version, level and capabilities the game declares.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Hello" }
+      responses:
+        "200":
+          description: The accepted level and capabilities.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HelloReply" }
+        "409":
+          description: The contract's major version is not supported; the slot runs the game at level 0.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /ready:
+    post:
+      operationId: ready
+      tags: [lifecycle]
+      summary: Report the game ready, or confirm an allocation (level 1).
+      description: |
+        Without `matchId`, before the first match: the slot becomes Ready. With `matchId`, once the match's room is
+        up: confirms the allocation, which must happen within 30 s of it.
+      requestBody:
+        description: Empty before the first match, or the allocation it confirms.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Ready" }
+      responses:
+        "204": { description: "The game is ready, or the allocation is confirmed." }
+        default: { $ref: "#/components/responses/Error" }
+  /allocation:
+    get:
+      operationId: getAllocation
+      tags: [lifecycle]
+      summary: Wait for the next allocation (level 1).
+      description: |
+        Long-poll. Returns the match context as soon as the slot is allocated (the same object as `match.json`), or
+        `204` when the wait ends without one; the game then calls again at once.
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: Seconds to wait for an allocation; the contract's examples use 30. The agent may end the wait sooner.
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: The allocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchContext" }
+        "204": { description: No allocation before the wait ended. }
+        default: { $ref: "#/components/responses/Error" }
+  /heartbeat:
+    post:
+      operationId: heartbeat
+      tags: [lifecycle]
+      summary: Report liveness and load; receive the drain and restart flags (level 1).
+      description: |
+        Every `heartbeatMs` from the `hello` reply (5 s by default). Three missed heartbeats (15 s) during a match
+        trip the agent's watchdog. On `restart: true` the game exits with code 0 once its current match ends, and
+        FluxOS restarts the container at once.
+      requestBody:
+        description: The game's liveness and load.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Heartbeat" }
+      responses:
+        "200":
+          description: The slot's drain and restart flags.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HeartbeatReply" }
+        default: { $ref: "#/components/responses/Error" }
+  /players/joined:
+    post:
+      operationId: playerJoined
+      tags: [players]
+      summary: Check a joining player's seat token (level 1).
+      description: |
+        The agent checks the join (seat) token's signature and expiry offline, against the JWKS it caches and
+        refreshes over NATS. The game must reject the player on `ok: false`.
+      requestBody:
+        description: The player and the seat token they presented.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlayerJoined" }
+      responses:
+        "200":
+          description: Whether the player may join.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JoinVerdict" }
+        default: { $ref: "#/components/responses/Error" }
+  /players/left:
+    post:
+      operationId: playerLeft
+      tags: [players]
+      summary: Report a player who left, freeing the seat for backfill (level 1).
+      requestBody:
+        description: The player who left and why.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlayerLeft" }
+      responses:
+        "204": { description: The seat is free for backfill. }
+        default: { $ref: "#/components/responses/Error" }
+  /match/ended:
+    post:
+      operationId: matchEnded
+      tags: [match]
+      summary: Report the end of a match and its results; learn what to do next (level 1).
+      description: |
+        `results` goes to the `results` service. `next` follows the build's recycle policy and the slot's drain
+        state: `reset` returns the game to Ready in memory, `exit` and `restart` mean exit with code 0, after which
+        FluxOS restarts the container at once.
+      requestBody:
+        description: How the match ended and its results.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchEnded" }
+      responses:
+        "200":
+          description: What the game does next.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchEndedReply" }
+        default: { $ref: "#/components/responses/Error" }
+  /logs:
+    post:
+      operationId: postLogs
+      tags: [telemetry]
+      summary: Send log lines (level 1).
+      description: |
+        Newline-delimited JSON, one `LogLine` per line. The agent accepts up to 1 MB per minute per match; the excess
+        is dropped and counted, and the call still succeeds.
+      requestBody:
+        description: Log lines, one JSON object per line.
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              type: string
+              description: One JSON-encoded `LogLine` per line; `contentSchema` gives the schema of each line.
+              contentMediaType: application/x-ndjson
+              contentSchema: { $ref: "#/components/schemas/LogLine" }
+      responses:
+        "204": { description: Accepted (lines over the limit are dropped and counted). }
+        default: { $ref: "#/components/responses/Error" }
+  /slot:
+    get:
+      operationId: getSlot
+      tags: [slot]
+      summary: Read the slot's facts (level 1).
+      responses:
+        "200":
+          description: The slot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Slot" }
+        default: { $ref: "#/components/responses/Error" }
+  /config:
+    get:
+      operationId: getConfig
+      tags: [slot]
+      summary: Read the build's game configuration and secrets (level 1).
+      description: |
+        The same object the agent writes to `/data/.arena/config.json`. With `since`, the call long-polls: it returns
+        as soon as the configuration's version differs from `since`, or `204` when the wait ends without a change.
+        Until game configuration is stored (milestone 2.1), the agent returns an empty configuration.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: The version the game has; the call waits for a different one.
+          schema: { type: string }
+        - name: wait
+          in: query
+          required: false
+          description: With `since`, seconds to wait for a change. The agent may end the wait sooner.
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: The configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GameConfig" }
+        "204": { description: No change before the wait ended. }
+        default: { $ref: "#/components/responses/Error" }
+  /events:
+    post:
+      operationId: postEvents
+      tags: [telemetry]
+      summary: Send custom analytics events (level 2).
+      description: Forwarded to `ingest`. At most 100 events per second; a call over the limit gets `429`.
+      requestBody:
+        description: The events, at most 100 per second.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: "#/components/schemas/Event" }
+      responses:
+        "204": { description: Accepted. }
+        "429":
+          description: Over the event rate limit; nothing in this call was accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /capacity:
+    post:
+      operationId: postCapacity
+      tags: [lifecycle]
+      summary: Report free rooms in a multi-room process (level 3).
+      description: The agent announces each free room as allocatable.
+      requestBody:
+        description: The process's free and total rooms.
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Capacity" }
+      responses:
+        "204": { description: The free rooms are announced. }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  responses:
+    Error:
+      description: An error, with a 4xx or 5xx status.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      description: Every error response of the contract.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: A stable, machine-readable code, such as `unsupported_contract`.
+            message:
+              type: string
+              description: A human-readable explanation.
+    ContractVersion:
+      type: string
+      description: A contract version, `<major>.<minor>`.
+      pattern: "^[0-9]+\\.[0-9]+$"
+      examples: ["1.0"]
+    Level:
+      type: integer
+      description: "Contract level: 0 compatible, 1 integrated, 2 controllable, 3 framework."
+      minimum: 0
+      maximum: 3
+    Capability:
+      type: string
+      description: |
+        A named capability. Known in 1.0: `drain`, `rooms`, `kick`, `broadcast`, `pause`, `config.reload`,
+        `loglevel`, `metrics`, `commands`, `capacity`, `multiroom`, `snapshot`, `restore`, `replay`, `spectate`,
+        `profile`, `tls.reload`, `restart`. Unknown names are ignored, so newer games run against older agents.
+      minLength: 1
+    Command:
+      type: object
+      description: A custom admin command the game serves on `POST /v1/commands/{name}` of its control API.
+      required: [name, schema]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]*$"
+          description: The command's name, used in the control API's path.
+        schema:
+          type: object
+          description: JSON Schema of the command's body; the admin console renders a form from it.
+    Hello:
+      type: object
+      description: |
+        The game's handshake (also published as `hello.schema.json`). Only capabilities the game serves may be
+        declared; the conformance suite checks each.
+      required: [contract, level]
+      properties:
+        contract: { $ref: "#/components/schemas/ContractVersion" }
+        level: { $ref: "#/components/schemas/Level" }
+        controlPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 7071
+          description: The port of the game's control API (level 2+). Never one of the game's published ports.
+        capabilities:
+          type: array
+          items: { $ref: "#/components/schemas/Capability" }
+        commands:
+          type: array
+          items: { $ref: "#/components/schemas/Command" }
+        rooms:
+          type: object
+          description: Rooms in this process.
+          properties:
+            max:
+              type: integer
+              minimum: 1
+              description: The most rooms the process hosts at once.
+        sdk:
+          type: string
+          description: The SDK and its version, such as `go/1.4.0`.
+    HelloReply:
+      type: object
+      description: The agent's answer to `hello` (also published as `hello-reply.schema.json`).
+      required: [slotId, contract, level, accepted, heartbeatMs]
+      properties:
+        slotId: { type: string }
+        contract: { $ref: "#/components/schemas/ContractVersion" }
+        level: { $ref: "#/components/schemas/Level" }
+        accepted:
+          type: array
+          description: The capabilities the agent turned on.
+          items: { $ref: "#/components/schemas/Capability" }
+        heartbeatMs:
+          type: integer
+          minimum: 1
+          description: The heartbeat interval.
+        secretPath:
+          type: string
+          description: Where the slot secret for the control API is, such as `/data/.arena/secret`.
+    Ready:
+      type: object
+      description: "The body of `ready`: empty before the first match, or the allocation it confirms."
+      properties:
+        matchId:
+          type: string
+          description: The allocation this confirms; absent before the first match.
+    Player:
+      type: object
+      description: A player of the match, with the seat token they join with.
+      required: [playerId, seat]
+      properties:
+        playerId: { type: string }
+        partyId: { type: string }
+        team: { type: integer }
+        seat:
+          type: string
+          description: The player's join (seat) token; the game passes it to `players/joined`.
+        attrs:
+          type: object
+          description: Matchmaking attributes, passed through as-is.
+    MatchContext:
+      type: object
+      description: |
+        The current match (also published as `match.schema.json`). The agent writes it to
+        `/data/.arena/match.json` (via `match.json.tmp` and a rename) and returns it from `GET /v1/allocation`.
+      required: [contract, seq, slotId, matchId, matchToken, port, containerPort, players, allocatedAt, maxDurationS]
+      properties:
+        contract: { $ref: "#/components/schemas/ContractVersion" }
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Increases with every allocation in the slot, so a game that resets in memory can tell a new match from a re-read.
+        slotId: { type: string }
+        matchId: { type: string }
+        matchToken:
+          type: string
+          description: Signed; authorises results and grants for this match, and expires with it.
+        build:
+          type: string
+          description: The build's image reference.
+        region: { type: string }
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The public port players connect to.
+        containerPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The port the game listens on for this match.
+        mode: { type: string }
+        map: { type: string }
+        config:
+          type: object
+          description: The matchmaker's or remote config's payload, passed through as-is.
+        players:
+          type: array
+          items: { $ref: "#/components/schemas/Player" }
+        backfill:
+          type: boolean
+          description: Whether the match takes players after it starts.
+        allocatedAt:
+          type: string
+          format: date-time
+        maxDurationS:
+          type: integer
+          minimum: 1
+          description: The build's maximum match length; the match ends at the latest then.
+    Heartbeat:
+      type: object
+      description: The game's liveness and load, sent every `heartbeatMs`.
+      required: [players]
+      properties:
+        matchId:
+          type: string
+          description: The current match; absent between matches.
+        players:
+          type: integer
+          minimum: 0
+          description: Players connected to the process now.
+        tickMs:
+          type: number
+          minimum: 0
+          description: The mean server tick duration since the last heartbeat, in milliseconds.
+        cpu:
+          type: number
+          minimum: 0
+          description: CPU the process used since the last heartbeat, in cores (1.0 = one core fully busy).
+    HeartbeatReply:
+      type: object
+      description: The slot's flags, for games without the control API.
+      required: [drain, restart]
+      properties:
+        drain:
+          type: boolean
+          description: Finish the current match and take no more.
+        restart:
+          type: boolean
+          description: Exit with code 0 once the current match ends.
+    PlayerJoined:
+      type: object
+      description: A player who connected, with the seat token to check.
+      required: [matchId, playerId, seat]
+      properties:
+        matchId: { type: string }
+        playerId: { type: string }
+        seat:
+          type: string
+          description: The join (seat) token the player presented.
+    JoinVerdict:
+      type: object
+      description: Whether a joining player may stay.
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        reason:
+          type: string
+          description: |
+            Why the player is refused, when `ok` is false. Known in 1.0: `bad_signature`, `expired`, `wrong_match`,
+            `wrong_player`, `unknown_key`.
+    PlayerLeft:
+      type: object
+      description: A player who left the match.
+      required: [matchId, playerId]
+      properties:
+        matchId: { type: string }
+        playerId: { type: string }
+        reason:
+          type: string
+          description: Why the player left, such as `quit`, `disconnected` or `kicked`.
+    MatchEnded:
+      type: object
+      description: The end of a match and its results.
+      required: [matchId, reason]
+      properties:
+        matchId: { type: string }
+        reason:
+          type: string
+          description: Why the match ended, such as `completed`, `abandoned`, `max_duration` or `migrated`.
+        durationS:
+          type: integer
+          minimum: 0
+        results:
+          type: object
+          description: The game's results, passed to the `results` service.
+    MatchEndedReply:
+      type: object
+      description: What the game does after a match.
+      required: [next]
+      properties:
+        next:
+          type: string
+          enum: [reset, exit, restart]
+          description: "`reset`: return to Ready in memory; `exit` or `restart`: exit with code 0."
+    LogLine:
+      type: object
+      description: One log line, as one line of the NDJSON body of `logs`.
+      required: [ts, level, msg]
+      properties:
+        ts:
+          type: string
+          format: date-time
+        level:
+          type: string
+          description: Such as `debug`, `info`, `warn` or `error`.
+        msg: { type: string }
+        fields:
+          type: object
+          description: Structured fields of the line.
+    PortMapping:
+      type: object
+      description: "One of the game's ports: the public port on the node and the container port it maps to."
+      required: [port, containerPort]
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The public port on the node.
+        containerPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The game's port inside the container.
+    Slot:
+      type: object
+      description: Read-only facts about the slot.
+      required: [slotId, region, expiresAtHeight, draining, publicPorts]
+      properties:
+        slotId: { type: string }
+        region: { type: string }
+        expiresAtHeight:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The Flux block height at which the slot's term ends.
+        draining: { type: boolean }
+        template:
+          type: string
+          description: The slot's size template, such as `S`, `M`, `L` or `custom`.
+        publicPorts:
+          type: array
+          description: The game's ports as players reach them.
+          items: { $ref: "#/components/schemas/PortMapping" }
+    GameConfig:
+      type: object
+      description: |
+        The build's game configuration and secrets (also published as `config.schema.json`, the shape of
+        `/data/.arena/config.json`).
+      required: [version, settings, secrets]
+      properties:
+        version:
+          type: string
+          description: Changes whenever the settings or secrets change; opaque to the game.
+        settings:
+          type: object
+          description: Non-secret settings, as the studio set them.
+        secrets:
+          type: object
+          description: Secret values by name.
+          additionalProperties: { type: string }
+    Event:
+      type: object
+      description: A custom analytics event.
+      required: [name, ts]
+      properties:
+        name: { type: string, minLength: 1 }
+        ts:
+          type: string
+          format: date-time
+        playerId: { type: string }
+        props:
+          type: object
+          description: The event's properties.
+    Capacity:
+      type: object
+      description: Free and total rooms in a multi-room process.
+      required: [roomsFree, roomsMax]
+      properties:
+        roomsFree: { type: integer, minimum: 0 }
+        roomsMax: { type: integer, minimum: 1 }

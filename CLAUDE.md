@@ -24,6 +24,8 @@ container on the committed tree.
 - **Public code:** nothing here may hold secrets, staff tools or cross-tenant logic; that belongs in `arena`.
 - **Contracts first:** change `contract/` (reviewed by its owners and arena's) before the agent or SDKs that implement
   it. Breaking changes follow Architecture › Code generation and releases.
+- **The specs are the source:** edit `contract/openapi/*.yaml`, then `make gen`; never edit `contract/schemas/`, the
+  `*.gen.go` files, `contract/ts/src/gen/` or `contract/csharp/Generated/` (arena plan P1.2 D8).
 - **No hard-coded tunables** in the agent: its settings arrive over NATS from arena's `settings` service.
 - **Human review** for the paths in `CODEOWNERS`.
 - **Git:** a feature branch, small commits ending with the co-author line; push only after `make check` passes; never

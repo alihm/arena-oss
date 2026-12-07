@@ -10,21 +10,26 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 prefix=${1:-$(cd "$here/.." && pwd)/.tools}
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) arch=AMD64 go_arch=amd64 node_arch=x64 buf_arch=x86_64 tw_arch=x64 ;;
-  Linux-aarch64 | Linux-arm64) arch=ARM64 go_arch=arm64 node_arch=arm64 buf_arch=aarch64 tw_arch=arm64 ;;
+  Linux-x86_64) arch=AMD64 go_arch=amd64 node_arch=x64 buf_arch=x86_64 tw_arch=x64 vac_arch=x86_64 ms_arch=x64 ;;
+  Linux-aarch64 | Linux-arm64) arch=ARM64 go_arch=arm64 node_arch=arm64 buf_arch=aarch64 tw_arch=arm64 vac_arch=arm64 ms_arch=arm64 ;;
   *) echo "bootstrap: no pinned binaries for $(uname -sm); use the dev container (.devcontainer/)" >&2; exit 1 ;;
 esac
 
-sha() { local v="${1}_SHA256_${arch}"; printf '%s' "${!v}"; }
+sha() { local v="${1}_SHA${2:-256}_${arch}"; printf '%s' "${!v}"; }
 
 mkdir -p "$prefix/bin"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# fetch URL SHA256 FILE: download URL to FILE and fail unless its SHA-256 matches.
+# fetch URL HASH FILE [BITS]: download URL to FILE and fail unless its SHA-256 (or SHA-BITS) matches.
 fetch() {
   curl -fsSL --retry 3 -o "$3" "$1"
-  echo "$2  $3" | sha256sum -c --quiet - || { echo "bootstrap: checksum mismatch for $1" >&2; exit 1; }
+  echo "$2  $3" | "sha${4:-256}sum" -c --quiet - || { echo "bootstrap: checksum mismatch for $1" >&2; exit 1; }
+}
+
+# unpack_zip ZIP DIR: the dev container has unzip, a bare Ubuntu usually has python3 instead.
+unpack_zip() {
+  if command -v unzip >/dev/null; then unzip -q -o "$1" -d "$2"; else python3 -m zipfile -e "$1" "$2"; fi
 }
 
 # installed NAME VERSION: true when this exact version is already in place.
@@ -62,6 +67,28 @@ if ! installed tailwindcss "$TAILWIND_VERSION"; then
     "$(sha TAILWIND)" "$tmp/tailwindcss"
   install -m 0755 "$tmp/tailwindcss" "$prefix/bin/tailwindcss"
   mark tailwindcss "$TAILWIND_VERSION"
+fi
+
+if ! installed vacuum "$VACUUM_VERSION"; then
+  fetch "https://github.com/daveshanley/vacuum/releases/download/v${VACUUM_VERSION}/vacuum_${VACUUM_VERSION}_linux_${vac_arch}.tar.gz" \
+    "$(sha VACUUM)" "$tmp/vacuum.tgz"
+  mkdir -p "$tmp/vacuum" && tar -C "$tmp/vacuum" -xzf "$tmp/vacuum.tgz" && install -m 0755 "$tmp/vacuum/vacuum" "$prefix/bin/vacuum"
+  mark vacuum "$VACUUM_VERSION"
+fi
+
+if ! installed kiota "$KIOTA_VERSION"; then
+  fetch "https://github.com/microsoft/kiota/releases/download/v${KIOTA_VERSION}/linux-${ms_arch}.zip" "$(sha KIOTA)" "$tmp/kiota.zip"
+  rm -rf "$prefix/kiota" && mkdir -p "$prefix/kiota" && unpack_zip "$tmp/kiota.zip" "$prefix/kiota"
+  chmod 0755 "$prefix/kiota/kiota" && ln -sf ../kiota/kiota "$prefix/bin/kiota"
+  mark kiota "$KIOTA_VERSION"
+fi
+
+if ! installed dotnet "$DOTNET_SDK_VERSION"; then
+  fetch "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/dotnet-sdk-${DOTNET_SDK_VERSION}-linux-${ms_arch}.tar.gz" \
+    "$(sha DOTNET_SDK 512)" "$tmp/dotnet.tgz" 512
+  rm -rf "$prefix/dotnet" && mkdir -p "$prefix/dotnet" && tar -C "$prefix/dotnet" -xzf "$tmp/dotnet.tgz"
+  ln -sf ../dotnet/dotnet "$prefix/bin/dotnet"
+  mark dotnet "$DOTNET_SDK_VERSION"
 fi
 
 echo "bootstrap: toolchain ready in $prefix (put $prefix/bin, $prefix/go/bin and $prefix/node/bin first on PATH; make does)"

@@ -22,6 +22,13 @@ check node "$NODE_VERSION" "$(node --version 2>/dev/null | sed 's/^v//')"
 check golangci-lint "$GOLANGCI_LINT_VERSION" "$(golangci-lint version 2>/dev/null | first '[0-9]+\.[0-9]+\.[0-9]+')"
 check buf "$BUF_VERSION" "$(buf --version 2>/dev/null)"
 check tailwindcss "$TAILWIND_VERSION" "$(tailwindcss --help 2>/dev/null | first 'v[0-9.]+' | sed 's/^v//')"
+check vacuum "$VACUUM_VERSION" "$(vacuum version 2>/dev/null | first '[0-9]+\.[0-9]+\.[0-9]+')"
+check kiota "$KIOTA_VERSION" "$(kiota --version 2>/dev/null | first '^[0-9]+\.[0-9]+\.[0-9]+')"
+check dotnet "$DOTNET_SDK_VERSION" "$(dotnet --version 2>/dev/null)"
+if grep -q "oapi-codegen/v2/cmd/oapi-codegen" "$root/go.mod" 2>/dev/null; then
+  got=$(cd "$root" && go list -m -f '{{.Version}}' github.com/oapi-codegen/oapi-codegen/v2 2>/dev/null)
+  check oapi-codegen "v$(cd "$root" && go tool oapi-codegen -version 2>/dev/null | first '[0-9]+\.[0-9]+\.[0-9]+')" "$got"
+fi
 if grep -q "a-h/templ/cmd/templ" "$root/go.mod" 2>/dev/null; then
   check templ "$TEMPL_VERSION" "$(cd "$root" && go tool templ version 2>/dev/null | sed 's/^v//')"
 fi

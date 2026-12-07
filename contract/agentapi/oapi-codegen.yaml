@@ -1,0 +1,11 @@
+# oapi-codegen settings for the agent API's Go client and server (arena plan P1.2 T01, D8). make gen runs it from here.
+package: agentapi
+output: agentapi.gen.go
+generate:
+  models: true
+  client: true
+  std-http-server: true
+  strict-server: true
+  embedded-spec: true
+output-options:
+  skip-prune: true

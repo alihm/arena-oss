@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Arena Contract 1.0: hello",
+  "type": "object",
+  "description": "The game's handshake (also published as `hello.schema.json`). Only capabilities the game serves may be\ndeclared; the conformance suite checks each.\n",
+  "required": ["contract", "level"],
+  "properties": {
+    "contract": {
+      "$ref": "#/$defs/ContractVersion"
+    },
+    "level": {
+      "$ref": "#/$defs/Level"
+    },
+    "controlPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 7071,
+      "description": "The port of the game's control API (level 2+). Never one of the game's published ports."
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Capability"
+      }
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Command"
+      }
+    },
+    "rooms": {
+      "type": "object",
+      "description": "Rooms in this process.",
+      "properties": {
+        "max": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The most rooms the process hosts at once."
+        }
+      }
+    },
+    "sdk": {
+      "type": "string",
+      "description": "The SDK and its version, such as `go/1.4.0`."
+    }
+  },
+  "$defs": {
+    "ContractVersion": {
+      "type": "string",
+      "description": "A contract version, `\u003cmajor\u003e.\u003cminor\u003e`.",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "examples": ["1.0"]
+    },
+    "Level": {
+      "type": "integer",
+      "description": "Contract level: 0 compatible, 1 integrated, 2 controllable, 3 framework.",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "Capability": {
+      "type": "string",
+      "description": "A named capability. Known in 1.0: `drain`, `rooms`, `kick`, `broadcast`, `pause`, `config.reload`,\n`loglevel`, `metrics`, `commands`, `capacity`, `multiroom`, `snapshot`, `restore`, `replay`, `spectate`,\n`profile`, `tls.reload`, `restart`. Unknown names are ignored, so newer games run against older agents.\n",
+      "minLength": 1
+    },
+    "Command": {
+      "type": "object",
+      "description": "A custom admin command the game serves on `POST /v1/commands/{name}` of its control API.",
+      "required": ["name", "schema"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "The command's name, used in the control API's path."
+        },
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema of the command's body; the admin console renders a form from it."
+        }
+      }
+    }
+  }
+}

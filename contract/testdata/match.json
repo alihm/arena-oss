@@ -1,0 +1,20 @@
+{
+  "contract": "1.0",
+  "seq": 7,
+  "slotId": "<id>",
+  "matchId": "m_01JD8Z6Q4K",
+  "matchToken": "<signed, expires with the match>",
+  "build": "arena-server:1.8.2",
+  "region": "eu-central",
+  "port": 23411,
+  "containerPort": 7001,
+  "mode": "ranked-3v3",
+  "map": "harbor",
+  "config": { "rounds": 5 },
+  "players": [
+    { "playerId": "p_9c1", "partyId": "pa_17", "team": 1, "seat": "<seat token>", "attrs": { "mmr": 1840 } }
+  ],
+  "backfill": true,
+  "allocatedAt": "2026-11-30T10:22:05Z",
+  "maxDurationS": 2400
+}
