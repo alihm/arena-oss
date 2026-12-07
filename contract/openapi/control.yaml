@@ -10,7 +10,8 @@ info:
     `slot.<id>.control`, and the agent makes the HTTP call. Timeout 5 s; `GET`s and idempotent `POST`s are retried
     twice.
 
-    Every call carries `Authorization: Bearer <slot secret>`, the 32 bytes in `/data/.arena/secret`; the game rejects
+    Every call carries `Authorization: Bearer <slot secret>`: 32 random bytes written as 64 lowercase hex characters,
+    in `/data/.arena/secret` (and in `SLOT_SECRET` on enterprise slots); the game rejects
     anything else with `401`. Each endpoint needs the capability named in its `x-capability`, declared in `hello`
     (`health` needs level 2). Both sides ignore fields they do not know.
   license:
@@ -415,7 +416,7 @@ components:
     slotSecret:
       type: http
       scheme: bearer
-      description: The slot secret from `/data/.arena/secret`.
+      description: The slot secret from `/data/.arena/secret`, 64 hex characters.
   parameters:
     RoomId:
       name: roomId
