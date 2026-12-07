@@ -15,7 +15,12 @@ export KIOTA_TUTORIAL_ENABLED := false
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
 
-.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build check
+.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build check check-reset
+
+# A step of `make check` with nothing to test yet prints SKIPPED and is listed again when check ends, so a pass
+# never hides an empty layer (arena plan P1.0 D27).
+SKIPPED := bin/.check-skipped
+skip = mkdir -p bin && echo "SKIPPED $(1): $(2)" | tee -a $(SKIPPED)
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | expand -t 16
@@ -67,9 +72,13 @@ ui-a11y: ## Nothing to do: no UI in arena-oss
 
 build: ## Build the commands (cli, agent) into bin/, and the contract's TypeScript and C# clients
 	@if compgen -G 'cli/*.go' >/dev/null || compgen -G 'agent/cmd/*/*.go' >/dev/null; then go build -o bin/ ./...; \
-	else echo "build: no binaries yet (P1.2)"; fi
+	else $(call skip,build,no Go binaries yet (P1.2); the contract clients still build); fi
 	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s build
 	dotnet build contract/csharp -c Release -v quiet
 
-check: doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build
+check: check-reset doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build; lists skipped steps (D27)
+	@if [ -s $(SKIPPED) ]; then n=$$(wc -l < $(SKIPPED)); echo "check: $$n step(s) tested nothing:"; sed 's/^/  /' $(SKIPPED); fi
 	@echo "check: passed; the branch may be pushed"
+
+check-reset:
+	@rm -f $(SKIPPED)

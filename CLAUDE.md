@@ -17,7 +17,8 @@ image Dockerfiles and the examples (Project Structure › arena-oss). Apache-2.0
 
 `make doctor`, `make gen`, `make gen-check`, `make lint`, `make test MOD=<component>`, `make build`, and `make check`,
 which runs them all: the gate before every push. There is no CI for now (arena plan P1.0 D24): run it in the dev
-container on the committed tree.
+container on the committed tree. A step with nothing to test prints SKIPPED and is listed when `make check` ends
+(arena plan P1.0 D27).
 
 ## Rules
 
