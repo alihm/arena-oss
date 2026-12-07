@@ -15,7 +15,9 @@ image Dockerfiles and the examples (Project Structure › arena-oss). Apache-2.0
 
 ## Commands
 
-`make doctor`, `make gen`, `make gen-check`, `make lint`, `make test MOD=<component>`, `make build`.
+`make doctor`, `make gen`, `make gen-check`, `make lint`, `make test MOD=<component>`, `make build`, and `make check`,
+which runs them all: the gate before every push. There is no CI for now (arena plan P1.0 D24): run it in the dev
+container on the committed tree.
 
 ## Rules
 
@@ -24,5 +26,5 @@ image Dockerfiles and the examples (Project Structure › arena-oss). Apache-2.0
   it. Breaking changes follow Architecture › Code generation and releases.
 - **No hard-coded tunables** in the agent: its settings arrive over NATS from arena's `settings` service.
 - **Human review** for the paths in `CODEOWNERS`.
-- **Git:** a feature branch, small commits ending with the co-author line; never push or merge to `main` without the
-  owner's go-ahead.
+- **Git:** a feature branch, small commits ending with the co-author line; push only after `make check` passes; never
+  push or merge to `main` without the owner's go-ahead.

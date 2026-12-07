@@ -10,7 +10,7 @@ export GOTOOLCHAIN := local
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
 
-.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build
+.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build check
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | expand -t 16
@@ -54,3 +54,6 @@ ui-a11y: ## Nothing to do: no UI in arena-oss
 build: ## Build the commands (cli, agent) into bin/
 	@if compgen -G 'cli/*.go' >/dev/null || compgen -G 'agent/cmd/*/*.go' >/dev/null; then go build -o bin/ ./...; \
 	else echo "build: no binaries yet (P1.2)"; fi
+
+check: doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build
+	@echo "check: passed; the branch may be pushed"
