@@ -15,7 +15,7 @@ export KIOTA_TUTORIAL_ENABLED := false
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
 
-.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build check check-reset
+.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build image-probe check check-reset
 
 # A step of `make check` with nothing to test yet prints SKIPPED and is listed again when check ends, so a pass
 # never hides an empty layer (arena plan P1.0 D27).
@@ -75,6 +75,11 @@ build: ## Build the commands (cli, agent) into bin/, and the contract's TypeScri
 	else $(call skip,build,no Go binaries yet (P1.2); the contract clients still build); fi
 	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s build
 	dotnet build contract/csharp -c Release -v quiet
+
+PROBE_VERSION = $(shell tr -d '[:space:]' < images/probe/VERSION)
+
+image-probe: ## Build the staging probe image locally as arena:probe-<version> (arena plan P1.1 T12); CI publishes it (D30)
+	docker build -q --platform linux/amd64 --build-arg GO_VERSION=$(GO_VERSION) -f images/probe/Dockerfile -t arena:probe-$(PROBE_VERSION) .
 
 check: check-reset doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build; lists skipped steps (D27)
 	@if [ -s $(SKIPPED) ]; then n=$$(wc -l < $(SKIPPED)); echo "check: $$n step(s) tested nothing:"; sed 's/^/  /' $(SKIPPED); fi
