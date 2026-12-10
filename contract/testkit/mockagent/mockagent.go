@@ -6,12 +6,14 @@ package mockagent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -70,8 +72,10 @@ type Join struct {
 // Observations is everything the game did, in order.
 type Observations struct {
 	Hellos     []Timed[agentapi.Hello]
-	Level      int // the level accepted at the last hello; 0 without one
+	HelloRaw   []json.RawMessage // each hello body as sent, for checking it against the schema
+	Level      int               // the level accepted at the last hello; 0 without one
 	Readies    []Timed[agentapi.Ready]
+	Taken      []Timed[string] // the match IDs the game took through GET /v1/allocation
 	Heartbeats []Timed[agentapi.Heartbeat]
 	Joins      []Timed[Join]
 	Lefts      []Timed[agentapi.PlayerLeft]
@@ -139,9 +143,28 @@ func New(cfg Config) (*Agent, error) {
 			return nil, err
 		}
 	}
-	a.handler = agentapi.HandlerFromMuxWithBaseURL(agentapi.NewStrictHandler(&server{a: a}, nil), http.NewServeMux(), "/v1")
+	a.handler = a.recordHello(agentapi.HandlerFromMuxWithBaseURL(agentapi.NewStrictHandler(&server{a: a}, nil), http.NewServeMux(), "/v1"))
 	return a, nil
 }
+
+// recordHello keeps each hello body as sent, since the decoded Hello no longer shows what the game left out.
+func (a *Agent) recordHello(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/hello" {
+			b, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			a.note(func(o *Observations) { o.HelloRaw = append(o.HelloRaw, json.RawMessage(b)) })
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// maxBody caps a recorded request body (Architecture › Security, limits and failures: bodies are capped at 1 MB).
+const maxBody = 1 << 20
 
 // Handler serves the agent API under /v1, as at AGENT_URL.
 func (a *Agent) Handler() http.Handler { return a.handler }
@@ -166,6 +189,7 @@ func (a *Agent) Observed() Observations {
 	defer a.mu.Unlock()
 	o := a.obs
 	o.Hellos, o.Readies, o.Heartbeats = slices.Clone(o.Hellos), slices.Clone(o.Readies), slices.Clone(o.Heartbeats)
+	o.HelloRaw, o.Taken = slices.Clone(o.HelloRaw), slices.Clone(o.Taken)
 	o.Joins, o.Lefts, o.Ended = slices.Clone(o.Joins), slices.Clone(o.Lefts), slices.Clone(o.Ended)
 	o.Logs, o.Events, o.Capacity = slices.Clone(o.Logs), slices.Clone(o.Events), slices.Clone(o.Capacity)
 	return o
@@ -375,6 +399,7 @@ func (s *server) GetAllocation(ctx context.Context, req agentapi.GetAllocationRe
 			m := s.a.pending[0]
 			s.a.pending = s.a.pending[1:]
 			s.a.mu.Unlock()
+			s.a.note(func(o *Observations) { o.Taken = append(o.Taken, Timed[string]{time.Now(), m.MatchId}) })
 			return agentapi.GetAllocation200JSONResponse(m), nil
 		}
 		offered := s.a.offered

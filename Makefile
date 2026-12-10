@@ -15,7 +15,7 @@ export KIOTA_TUTORIAL_ENABLED := false
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
 
-.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build image-probe check check-reset
+.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build image-probe image-mockagent check check-reset
 
 # A step of `make check` with nothing to test yet prints SKIPPED and is listed again when check ends, so a pass
 # never hides an empty layer (arena plan P1.0 D27).
@@ -55,7 +55,7 @@ lint: ## vacuum on the contract's specs (every warning fails), golangci-lint
 	  vacuum lint -r contract/openapi/vacuum.yaml --fail-severity warn -d --no-banner --no-style "$$spec" || exit 1; done
 	golangci-lint run ./...
 
-test: ## Unit and conformance tests (MOD= for one component)
+test: ## Unit and conformance tests (MOD= for one component); the conformance suite's tests use Docker
 	go test -race -count=1 $(PKGS)
 
 e2e: ## Nothing to do: flow tests live in arena
@@ -70,9 +70,9 @@ ui-visual: ## Nothing to do: no UI in arena-oss
 ui-a11y: ## Nothing to do: no UI in arena-oss
 	@echo "ui-a11y: no UI in arena-oss"
 
-build: ## Build the commands (cli, agent) into bin/, and the contract's TypeScript and C# clients
-	@if compgen -G 'cli/*.go' >/dev/null || compgen -G 'agent/cmd/*/*.go' >/dev/null; then go build -o bin/ ./...; \
-	else $(call skip,build,no Go binaries yet (P1.2); the contract clients still build); fi
+build: ## Build the commands into bin/ (the CLI as bin/arena), and the contract's TypeScript and C# clients
+	go build -o bin/arena ./cli
+	go build -o bin/ ./contract/testkit/cmd/... ./images/...
 	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s build
 	dotnet build contract/csharp -c Release -v quiet
 
@@ -80,6 +80,11 @@ PROBE_VERSION = $(shell tr -d '[:space:]' < images/probe/VERSION)
 
 image-probe: ## Build the staging probe image locally as arena:probe-<version> (arena plan P1.1 T12); CI publishes it (D30)
 	docker build -q --platform linux/amd64 --build-arg GO_VERSION=$(GO_VERSION) -f images/probe/Dockerfile -t arena:probe-$(PROBE_VERSION) .
+
+MOCKAGENT_VERSION = $(shell tr -d '[:space:]' < images/mockagent/VERSION)
+
+image-mockagent: ## Build the conformance suite's mock agent locally as arena:mockagent-<version> (P1.2 T02); CI publishes it (D11)
+	docker build -q --build-arg GO_VERSION=$(GO_VERSION) -f images/mockagent/Dockerfile -t arena:mockagent-$(MOCKAGENT_VERSION) .
 
 check: check-reset doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build; lists skipped steps (D27)
 	@if [ -s $(SKIPPED) ]; then n=$$(wc -l < $(SKIPPED)); echo "check: $$n step(s) tested nothing:"; sed 's/^/  /' $(SKIPPED); fi

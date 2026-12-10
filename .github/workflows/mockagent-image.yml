@@ -1,0 +1,73 @@
+# Publishes the conformance suite's mock agent (arena plan P1.2 T02, D11) to Docker Hub as
+# <repository>:mockagent-<images/mockagent/VERSION>, for linux/amd64 and linux/arm64; `arena contract test` takes it
+# as --agent-image. Like the probe (probe-image.yml, arena plan P1.1 D30), a tag is pushed once and never moved, since
+# users pin the version they test with: a version already on Docker Hub is left alone, so a change to the mock agent
+# needs a new VERSION.
+#
+# Set in the repository's settings: the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub access token
+# with read and write), and the variable DOCKERHUB_REPOSITORY, e.g. <namespace>/arena.
+name: mockagent image
+
+on:
+  push:
+    branches: [main]
+    paths: [images/mockagent/**, contract/agentapi/**, contract/controlapi/**, contract/testkit/**, .github/workflows/mockagent-image.yml, tools/versions.env]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mockagent-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: image
+        env:
+          REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+        run: |
+          if [ -z "$REPOSITORY" ]; then echo "::error::set the repository variable DOCKERHUB_REPOSITORY"; exit 1; fi
+          version=$(tr -d '[:space:]' < images/mockagent/VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::images/mockagent/VERSION is not x.y.z: $version"; exit 1; }
+          . tools/versions.env
+          echo "ref=$REPOSITORY:mockagent-$version" >> "$GITHUB_OUTPUT"
+          echo "go=$GO_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        env:
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login --username "$USERNAME" --password-stdin
+
+      - name: Skip a version already published
+        id: exists
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: |
+          if docker manifest inspect "$REF" >/dev/null 2>&1; then
+            echo "::notice::$REF is already on Docker Hub; tags are never moved, so nothing is pushed"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, test and push
+        if: steps.exists.outputs.found != 'true'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+          GO: ${{ steps.image.outputs.go }}
+        run: |
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg GO_VERSION="$GO" \
+            -f images/mockagent/Dockerfile -t "$REF" --push .
+          echo "::notice::pushed $REF"
+
+      - name: Log out
+        if: always()
+        run: docker logout

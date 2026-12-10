@@ -351,7 +351,10 @@ func (g *Game) runIntegrated(ctx context.Context) (int, error) {
 
 // hello declares the game; it returns nil after a 409.
 func (g *Game) hello(ctx context.Context) (*agentapi.HelloReply, error) {
-	h := agentapi.Hello{Contract: testkit.Contract, Level: g.cfg.Level, Capabilities: &g.caps}
+	h := agentapi.Hello{Contract: testkit.Contract, Level: g.cfg.Level}
+	if len(g.caps) > 0 { // the schema has no null list: a game without capabilities leaves the field out
+		h.Capabilities = &g.caps
+	}
 	sdk := "mockgame/" + testkit.Contract
 	h.Sdk = &sdk
 	if g.cfg.Level >= 2 {
