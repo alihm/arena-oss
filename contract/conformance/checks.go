@@ -40,7 +40,7 @@ func checkSeat(o mockagent.Observations, matchID, refused string) (Status, strin
 		}
 	}
 	if refusedAt.IsZero() {
-		return NotRun, fmt.Sprintf("the game sent no players/joined for player %s, whose seat is bad, so the check could not run (plan P1.2 Q6)", refused)
+		return NotRun, fmt.Sprintf("the game sent no players/joined for player %s, whose seat is bad, so the check could not run", refused)
 	}
 	end := time.Time{}
 	for _, e := range o.Ended {

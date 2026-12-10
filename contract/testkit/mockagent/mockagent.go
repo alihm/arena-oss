@@ -27,6 +27,7 @@ import (
 	"github.com/runonflux/arena-oss/contract/agentapi"
 	"github.com/runonflux/arena-oss/contract/controlapi"
 	"github.com/runonflux/arena-oss/contract/testkit"
+	"github.com/runonflux/arena-oss/contract/testkit/mockwire"
 )
 
 // Config configures the mock agent. Zero values take the defaults named on each field.
@@ -52,6 +53,9 @@ type Config struct {
 	Slot *agentapi.Slot
 	// EventsPerSecond is the events rate limit (default 100).
 	EventsPerSecond int
+	// GameUID and GameGID, when GameUID is set, own .arena/ and every file the agent writes there, so a game that
+	// runs as that user reads its secret and certificate (mode 0600) and writes ready and ended (plan P1.2 D16).
+	GameUID, GameGID *int
 }
 
 // Seat is the seat token the default VerifySeat accepts for a player of a match.
@@ -99,6 +103,8 @@ type Agent struct {
 	drain   bool
 	restart bool
 	events  []time.Time
+
+	certSHA256 string
 }
 
 // New returns a mock agent; it writes the slot secret to DataDir when that is set.
@@ -142,6 +148,17 @@ func New(cfg Config) (*Agent, error) {
 		if err := os.WriteFile(filepath.Join(a.arena(), "secret"), []byte(cfg.Secret), 0o600); err != nil {
 			return nil, err
 		}
+		tlsDir := filepath.Join(a.arena(), "tls")
+		var err error
+		if a.certSHA256, err = mockwire.WriteSlotCert(tlsDir); err != nil {
+			return nil, err
+		}
+		for _, p := range []string{a.arena(), filepath.Join(a.arena(), "secret"), tlsDir,
+			filepath.Join(tlsDir, mockwire.CertFile), filepath.Join(tlsDir, mockwire.KeyFile)} {
+			if err := a.own(p); err != nil {
+				return nil, err
+			}
+		}
 	}
 	a.handler = a.recordHello(agentapi.HandlerFromMuxWithBaseURL(agentapi.NewStrictHandler(&server{a: a}, nil), http.NewServeMux(), "/v1"))
 	return a, nil
@@ -168,6 +185,21 @@ const maxBody = 1 << 20
 
 // Handler serves the agent API under /v1, as at AGENT_URL.
 func (a *Agent) Handler() http.Handler { return a.handler }
+
+// own gives path to the game's user (Config.GameUID), if set.
+func (a *Agent) own(path string) error {
+	if a.cfg.GameUID == nil {
+		return nil
+	}
+	gid := *a.cfg.GameUID
+	if a.cfg.GameGID != nil {
+		gid = *a.cfg.GameGID
+	}
+	return os.Lchown(path, *a.cfg.GameUID, gid)
+}
+
+// CertSHA256 is the SHA-256 (hex) of the slot certificate the agent wrote to .arena/tls, which clients pin.
+func (a *Agent) CertSHA256() string { return a.certSHA256 }
 
 // Secret is the slot secret the agent wrote and sends to the control API.
 func (a *Agent) Secret() string { return a.cfg.Secret }
@@ -235,6 +267,9 @@ func (a *Agent) Allocate(m agentapi.MatchContext) (agentapi.MatchContext, error)
 		if err := os.WriteFile(tmp, b, 0o644); err != nil {
 			return m, err
 		}
+		if err := a.own(tmp); err != nil {
+			return m, err
+		}
 		if err := os.Rename(tmp, filepath.Join(a.arena(), "match.json")); err != nil {
 			return m, err
 		}
@@ -289,7 +324,10 @@ func (a *Agent) flagFile(name string, on bool, content string) error {
 		}
 		return nil
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return err
+	}
+	return a.own(path)
 }
 
 // Control returns a client of the game's control API at gameURL (such as http://fluxgame_app:7071), sending the

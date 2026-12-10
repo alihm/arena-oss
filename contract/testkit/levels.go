@@ -1,6 +1,7 @@
 // Package testkit holds the contract's test doubles (arena plan P1.0 T08): mockgame, a game server implementing
 // contract levels 0–3 with scriptable misbehaviour, and mockagent, an agent serving the agent API and calling the
-// control API. Both are built on the generated clients and servers in contract/agentapi and contract/controlapi. The
+// control API; mockclient, a player joining mockgame over UDP, TCP, WebSocket, QUIC or WebTransport, speaks
+// mockwire, mockgame's own join protocol (arena plan P1.2 D14). Both are built on the generated clients and servers in contract/agentapi and contract/controlapi. The
 // conformance suite (contract/conformance, arena plan P1.2 T02) runs games against mockagent in its own container
 // (cmd/mockagent, images/mockagent) and checks itself against mockgame's image (cmd/mockgame); the walking skeleton
 // (P1.0 T10) runs mockgame beside its stub agent.

@@ -25,6 +25,7 @@ import (
 
 	"github.com/runonflux/arena-oss/contract/agentapi"
 	"github.com/runonflux/arena-oss/contract/testkit"
+	"github.com/runonflux/arena-oss/contract/testkit/mockwire"
 )
 
 // Misbehaviour breaks one contract rule each; the conformance item it breaks is in brackets (FluxArena Architecture ›
@@ -45,6 +46,7 @@ type Misbehaviour struct {
 	IgnoreDrain           bool          // takes matches after `drain` and does not end by the deadline [6]
 	BadSnapshot           bool          // a snapshot restores to a different room [7]
 	NoReset               bool          // exits after a match although told to reset [8]
+	IgnoreMaxDuration     bool          // plays MatchDuration, past the match's maxDurationS [8]
 	NonZeroExit           bool          // a level 0 game exits with code 1 after its match [9]
 }
 
@@ -52,8 +54,13 @@ type Misbehaviour struct {
 type Config struct {
 	// Level is the contract level the game implements, 0 to 3.
 	Level int
-	// Ports are the container ports it listens on, TCP and UDP (default 7001).
+	// Ports are the container ports it listens on (default 7001).
 	Ports []int
+	// Transports names each port's transport (mockwire): Echo, TCP and UDP echo without joins, by default.
+	Transports map[int]string
+	// Joins is how players join: "simulated" (default), the players in the match context join with their seats
+	// at once, or "clients", players join by connecting to a port with mockwire.
+	Joins string
 	// Host is the address it listens on (default 0.0.0.0).
 	Host string
 	// DataDir is its volume (default /data); the agent writes .arena/ there.
@@ -64,7 +71,7 @@ type Config struct {
 	ControlPort int
 	// Secret is the slot secret (default: SLOT_SECRET, else the contents of DataDir/.arena/secret).
 	Secret string
-	// MatchDuration is how long a simulated match lasts unless ended earlier (default 10 s).
+	// MatchDuration is how long a match lasts unless ended earlier or its maxDurationS comes first (default 10 s).
 	MatchDuration time.Duration
 	// Poll is how often a level 0 game reads its files (default 1 s, Architecture › Shared volume layout).
 	Poll time.Duration
@@ -82,6 +89,9 @@ func (c *Config) defaults() {
 	}
 	if c.Host == "" {
 		c.Host = "0.0.0.0"
+	}
+	if c.Joins == "" {
+		c.Joins = JoinsSimulated
 	}
 	if c.Misbehave.ListenLoopback {
 		c.Host = "127.0.0.1"
@@ -115,12 +125,19 @@ func (c *Config) defaults() {
 	}
 }
 
+// How players join (Config.Joins).
+const (
+	JoinsSimulated = "simulated"
+	JoinsClients   = "clients"
+)
+
 // room is the match the game is playing.
 type room struct {
 	ID      string
 	Match   agentapi.MatchContext
 	Players []string // players in the room, sorted
 	Paused  bool
+	done    chan struct{} // closed when the match ends
 }
 
 // Game is a mock game server. Create it with New and run it with Run.
@@ -148,6 +165,14 @@ func New(cfg Config) (*Game, error) {
 	cfg.defaults()
 	if cfg.Level < 0 || cfg.Level > 3 {
 		return nil, fmt.Errorf("mockgame: level %d is not 0 to 3", cfg.Level)
+	}
+	if cfg.Joins != JoinsSimulated && cfg.Joins != JoinsClients {
+		return nil, fmt.Errorf("mockgame: joins %q is not %s or %s", cfg.Joins, JoinsSimulated, JoinsClients)
+	}
+	for p, t := range cfg.Transports {
+		if !mockwire.Valid(t) || !slices.Contains(cfg.Ports, p) {
+			return nil, fmt.Errorf("mockgame: transport %q for port %d", t, p)
+		}
 	}
 	agent, err := agentapi.NewClientWithResponses(strings.TrimSuffix(cfg.AgentURL, "/") + "/v1")
 	if err != nil {
@@ -190,10 +215,16 @@ func (g *Game) Run(ctx context.Context) (int, error) {
 	return g.runIntegrated(ctx)
 }
 
-// listen opens every game port, TCP (echoing) and UDP (echoing), on Host.
+// listen opens every game port on Host: its transport (Config.Transports), else TCP and UDP echo.
 func (g *Game) listen() error {
 	for i, p := range g.cfg.Ports {
 		addr := net.JoinHostPort(g.cfg.Host, strconv.Itoa(p))
+		if t := g.cfg.Transports[p]; t != "" && t != mockwire.Echo {
+			if err := g.serveTransport(t, addr); err != nil {
+				return err
+			}
+			continue
+		}
 		if i == 0 && g.cfg.Misbehave.ControlOnGamePort && g.cfg.Level >= 2 {
 			// The control API takes this TCP port (serveControl); UDP still echoes.
 		} else {
@@ -267,6 +298,7 @@ func (g *Game) runLevel0(ctx context.Context) (int, error) {
 			}
 			g.start(m)
 			reason := g.play(ctx, m, true)
+			g.finish()
 			results, _ := json.Marshal(map[string]any{"winner": firstPlayer(m), "reason": reason})
 			if err := os.WriteFile(g.arena("ended"), results, 0o644); err != nil {
 				return 1, err
@@ -442,6 +474,9 @@ func (g *Game) match(ctx context.Context, m agentapi.MatchContext) (agentapi.Mat
 	}
 	var admitted []string
 	for _, p := range m.Players {
+		if g.cfg.Joins == JoinsClients {
+			break // players join by connecting (players.go)
+		}
 		resp, err := g.agent.PlayerJoinedWithResponse(ctx, agentapi.PlayerJoined{MatchId: m.MatchId, PlayerId: p.PlayerId, Seat: p.Seat})
 		if err != nil {
 			return "", err
@@ -451,13 +486,16 @@ func (g *Game) match(ctx context.Context, m agentapi.MatchContext) (agentapi.Mat
 		}
 	}
 	slices.Sort(admitted)
-	g.mu.Lock()
-	if g.room != nil {
-		g.room.Players = admitted
+	if g.cfg.Joins == JoinsSimulated {
+		g.mu.Lock()
+		if g.room != nil {
+			g.room.Players = admitted
+		}
+		g.mu.Unlock()
 	}
-	g.mu.Unlock()
 	began := time.Now()
 	reason := g.play(ctx, m, false)
+	g.finish()
 	results := map[string]any{"winner": firstPlayer(m)}
 	durationS := int(time.Since(began).Seconds())
 	resp, err := g.agent.MatchEndedWithResponse(ctx, agentapi.MatchEnded{MatchId: m.MatchId, Reason: reason, DurationS: &durationS, Results: &results})
@@ -477,22 +515,35 @@ func (g *Game) start(m agentapi.MatchContext) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var players []string
-	for _, p := range m.Players {
-		players = append(players, p.PlayerId)
+	if g.cfg.Joins == JoinsSimulated {
+		for _, p := range m.Players {
+			players = append(players, p.PlayerId)
+		}
+		slices.Sort(players)
 	}
-	slices.Sort(players)
-	g.room = &room{ID: "room-" + m.MatchId, Match: m, Players: players}
+	g.room = &room{ID: "room-" + m.MatchId, Match: m, Players: players, done: make(chan struct{})}
 	select { // drop a stale end request from an earlier match
 	case <-g.endRoom:
 	default:
 	}
 }
 
-// play waits for the match to end and returns why: its duration, an `end` call, a restart "now", or ctx.
+// finish tells the connected players the match is over.
+func (g *Game) finish() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.room != nil && g.room.done != nil {
+		close(g.room.done)
+		g.room.done = nil
+	}
+}
+
+// play waits for the match to end and returns why: its duration, an `end` call, a restart "now", or ctx. The match
+// ends by its maxDurationS after allocatedAt at the latest (contract 1.0, plan P1.2 D15).
 func (g *Game) play(ctx context.Context, m agentapi.MatchContext, level0 bool) string {
 	limit := g.cfg.MatchDuration
-	if m.MaxDurationS > 0 {
-		limit = min(limit, time.Duration(m.MaxDurationS)*time.Second)
+	if m.MaxDurationS > 0 && !g.cfg.Misbehave.IgnoreMaxDuration {
+		limit = min(limit, time.Until(m.AllocatedAt.Add(time.Duration(m.MaxDurationS)*time.Second)))
 	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()

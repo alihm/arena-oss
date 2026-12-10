@@ -69,7 +69,7 @@ namespace FluxArena.Contract.Agent.Models
 #else
         public string MatchToken { get; set; }
 #endif
-        /// <summary>The build&apos;s maximum match length; the match ends at the latest then.</summary>
+        /// <summary>The build&apos;s maximum match length. A game of level 1 or more ends the match no later than `maxDurationS` after `allocatedAt` and reports it with `POST /v1/match/ended`; a level 0 game that has not ended it by then is asked to restart.</summary>
         public int? MaxDurationS { get; set; }
         /// <summary>The mode property</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER

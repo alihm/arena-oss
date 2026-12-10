@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -98,5 +99,37 @@ func TestRemoteDrivesTheAgent(t *testing.T) {
 	timeout, err := r.Call(ctx, CallRequest{Method: "GET", URL: game.URL + "/v1/allocation?wait=5", TimeoutMs: 200})
 	if err != nil || !timeout.TimedOut {
 		t.Errorf("a call past its timeout: %+v, %v", timeout, err)
+	}
+}
+
+// TestGameOwnsArena: with GameUID, .arena/ and every file the agent writes there belong to the game's user, and the
+// secret and the slot key stay 0600. The test can only give files to its own user, so that is the game's here.
+func TestGameOwnsArena(t *testing.T) {
+	dir := t.TempDir()
+	uid, gid := os.Getuid(), os.Getgid()
+	a, err := New(Config{DataDir: dir, GameUID: &uid, GameGID: &gid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Allocate(agentapi.MatchContext{MatchId: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RequestRestart(false); err != nil {
+		t.Fatal(err)
+	}
+	arena := filepath.Join(dir, ".arena")
+	for name, perm := range map[string]os.FileMode{"": 0o755, "secret": 0o600, "tls": 0o700, "tls/cert.pem": 0o600,
+		"tls/key.pem": 0o600, "match.json": 0o644, "restart": 0o644} {
+		st, err := os.Stat(filepath.Join(arena, name))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if owner := st.Sys().(*syscall.Stat_t); int(owner.Uid) != uid || int(owner.Gid) != gid || st.Mode().Perm() != perm {
+			t.Errorf("%s: %d:%d %v; want %d:%d %v", name, owner.Uid, owner.Gid, st.Mode().Perm(), uid, gid, perm)
+		}
+	}
+	if len(a.CertSHA256()) != 64 {
+		t.Errorf("certificate hash %q", a.CertSHA256())
 	}
 }

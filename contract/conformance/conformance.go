@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,12 +26,20 @@ const MaxLevel = 1
 type Options struct {
 	// Image is the game image to check.
 	Image string
-	// Ports are the container ports its build declares (default 7001, plan P1.2 D1).
-	Ports []int
+	// Ports are the container ports its build declares, each with its protocol (default 7001/udp: Architecture ›
+	// Build settings, plan P1.2 D1).
+	Ports []Port
 	// Env is the build's own environment variables, KEY=VALUE (Architecture › Game configuration and secrets).
 	Env []string
 	// AgentImage is the mock agent's image (images/mockagent).
 	AgentImage string
+	// ClientImage is the build's test client (plan P1.2 D14): an image that joins the game as a player. The suite
+	// runs it twice per match on the app's network, once with a good seat and once with a bad one, with GAME_HOST,
+	// GAME_PORT, MATCH_ID, PLAYER_ID, SEAT and SLOT_CERT_SHA256 set. Without it, item 4 runs only for a game that
+	// admits players by itself.
+	ClientImage string
+	// ClientEnv is more of the test client's environment, KEY=VALUE.
+	ClientEnv []string
 	// Docker is the docker command (default "docker").
 	Docker string
 	// App is the app name the containers and network are named after (default "ct" and 8 random hex digits).
@@ -54,9 +63,50 @@ type Options struct {
 	ControlWithin time.Duration
 	// MatchLength is the maxDurationS of each match the suite hands out (default 30 s, the suite's own).
 	MatchLength time.Duration
-	// ExitWithin is how soon a level 0 game must exit after its match ends, or after `restart` with "now" (default
-	// 30 s, the suite's own).
+	// ExitWithin is the grace after a deadline: how late a match may end after its maxDurationS (item 8) and how soon
+	// a level 0 game must exit after its match, or after `restart` with "now" (default 30 s, the suite's own).
 	ExitWithin time.Duration
+}
+
+// The protocols of a build's port (Architecture › Build settings).
+const (
+	UDP  = "udp"
+	TCP  = "tcp"
+	Both = "both"
+)
+
+// Port is a container port of the build and its protocol.
+type Port struct {
+	Number   int
+	Protocol string // UDP, TCP or Both
+}
+
+// String is the port as `arena contract test --ports` takes it: 7001/udp.
+func (p Port) String() string { return fmt.Sprintf("%d/%s", p.Number, p.Protocol) }
+
+// ParsePort reads "7001", "7001/udp", "7001/tcp" or "7001/both"; without a protocol, UDP (the build setting's default).
+func ParsePort(s string) (Port, error) {
+	num, proto, _ := strings.Cut(strings.TrimSpace(s), "/")
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 1 || n > 65535 {
+		return Port{}, fmt.Errorf("%q is not a port", s)
+	}
+	if proto == "" {
+		proto = UDP
+	}
+	if proto != UDP && proto != TCP && proto != Both {
+		return Port{}, fmt.Errorf("%q: the protocol is udp, tcp or both", s)
+	}
+	return Port{n, proto}, nil
+}
+
+// numbers returns the ports' numbers.
+func numbers(ports []Port) []int {
+	out := make([]int, len(ports))
+	for i, p := range ports {
+		out[i] = p.Number
+	}
+	return out
 }
 
 func (o *Options) defaults() error {
@@ -64,7 +114,7 @@ func (o *Options) defaults() error {
 		return errors.New("conformance: Image and AgentImage are required")
 	}
 	if len(o.Ports) == 0 {
-		o.Ports = []int{7001}
+		o.Ports = []Port{{7001, UDP}}
 	}
 	if o.Docker == "" {
 		o.Docker = "docker"

@@ -144,9 +144,50 @@ func TestValidate(t *testing.T) {
 }
 
 func TestWildcard(t *testing.T) {
-	socks := []mockagent.Socket{{Proto: "tcp", IP: "::", Port: 7001}, {Proto: "udp", IP: "0.0.0.0", Port: 7001}, {Proto: "tcp", IP: "127.0.0.1", Port: 7002}}
-	missing, detail := wildcard([]int{7001, 7002, 7003}, socks)
-	if !slices.Equal(missing, []int{7002, 7003}) {
-		t.Errorf("missing %v (%s)", missing, detail)
+	socks := []mockagent.Socket{{Proto: "tcp", IP: "::", Port: 7001}, {Proto: "udp", IP: "0.0.0.0", Port: 7001},
+		{Proto: "tcp", IP: "127.0.0.1", Port: 7002}, {Proto: "udp", IP: "0.0.0.0", Port: 7004}}
+	ports := []Port{{7001, Both}, {7002, TCP}, {7003, UDP}, {7004, UDP}, {7004, Both}}
+	missing, detail := wildcard(ports, socks)
+	if want := []Port{{7002, TCP}, {7003, UDP}, {7004, Both}}; !slices.Equal(missing, want) {
+		t.Errorf("missing %v, want %v (%s)", missing, want, detail)
+	}
+}
+
+func TestParsePort(t *testing.T) {
+	for in, want := range map[string]Port{"7001": {7001, UDP}, " 7002/tcp": {7002, TCP}, "7003/both": {7003, Both}} {
+		if got, err := ParsePort(in); err != nil || got != want {
+			t.Errorf("%q: %v, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "x", "0", "70000", "7001/sctp"} {
+		if _, err := ParsePort(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+func TestResolveUser(t *testing.T) {
+	passwd := []byte("root:x:0:0:root:/root:/bin/sh\ngame:x:1234:1300::/home/game:/bin/sh\n")
+	groups := []byte("root:x:0:\nplayers:x:1500:\n")
+	for _, c := range []struct {
+		user, group string
+		uid, gid    int
+	}{
+		{"game", "", 1234, 1300},
+		{"1234", "", 1234, 1300},
+		{"65532", "", 65532, 0},
+		{"65532", "65533", 65532, 65533},
+		{"game", "players", 1234, 1500},
+		{"game", "42", 1234, 42},
+	} {
+		uid, gid, err := resolveUser(c.user, c.group, passwd, groups)
+		if err != nil || uid != c.uid || gid != c.gid {
+			t.Errorf("%s:%s = %d:%d, %v; want %d:%d", c.user, c.group, uid, gid, err, c.uid, c.gid)
+		}
+	}
+	for _, c := range [][2]string{{"nobody", ""}, {"game", "staff"}} {
+		if _, _, err := resolveUser(c[0], c[1], passwd, groups); err == nil {
+			t.Errorf("%s:%s resolved", c[0], c[1])
+		}
 	}
 }

@@ -292,7 +292,7 @@ func (c *control) RestoreRoom(_ context.Context, req controlapi.RestoreRoomReque
 		return controlapi.RestoreRoomdefaultJSONResponse{Body: ctlError("bad_request", "state and match do not belong together"), StatusCode: http.StatusBadRequest}, nil
 	}
 	c.g.mu.Lock()
-	c.g.room = &room{ID: "room-" + match.MatchId, Match: match, Players: snap.Players, Paused: snap.Paused}
+	c.g.room = &room{ID: "room-" + match.MatchId, Match: match, Players: snap.Players, Paused: snap.Paused, done: make(chan struct{})}
 	id := c.g.room.ID
 	c.g.mu.Unlock()
 	return controlapi.RestoreRoom200JSONResponse{RoomId: id}, nil

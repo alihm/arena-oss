@@ -77,6 +77,12 @@ func (s *session) logf(format string, args ...any) {
 
 // docker runs the docker command and returns its trimmed standard output.
 func (s *session) docker(ctx context.Context, args ...string) (string, error) {
+	out, err := s.dockerBytes(ctx, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// dockerBytes runs the docker command and returns its standard output as is.
+func (s *session) dockerBytes(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, s.o.Docker, args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -85,9 +91,9 @@ func (s *session) docker(ctx context.Context, args ...string) (string, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, msg)
+		return nil, fmt.Errorf("docker %s: %w: %s", args[0], err, msg)
 	}
-	return strings.TrimSpace(out.String()), nil
+	return out.Bytes(), nil
 }
 
 // start creates the app's network and volume, the mock agent, then the game, as FluxOS runs a slot's components
@@ -100,11 +106,19 @@ func (s *session) start(ctx context.Context) error {
 	if _, err := s.docker(ctx, "volume", "create", "--label", label, s.vol); err != nil {
 		return err
 	}
-	s.logf("starting the mock agent %s (%s)", s.agent, s.o.AgentImage)
+	uid, gid, err := s.gameUser(ctx)
+	if err != nil {
+		return err
+	}
+	s.logf("starting the mock agent %s (%s); the game runs as %d:%d", s.agent, s.o.AgentImage, uid, gid)
 	s.created = append(s.created, s.agent)
-	if _, err := s.docker(ctx, "run", "-d", "--name", s.agent, "--hostname", "agent", "--network", s.net,
-		"--label", label, "-v", s.vol+":/game", s.o.AgentImage, "serve", "-slot", "slot-"+s.o.App, "-data", "/game",
-		"-heartbeat-ms", strconv.FormatInt(s.o.Heartbeat.Milliseconds(), 10)); err != nil {
+	args := []string{"run", "-d", "--name", s.agent, "--hostname", "agent", "--network", s.net, "--label", label,
+		"-v", s.vol + ":/game", s.o.AgentImage, "serve", "-slot", "slot-" + s.o.App, "-data", "/game",
+		"-heartbeat-ms", strconv.FormatInt(s.o.Heartbeat.Milliseconds(), 10)}
+	if uid != 0 || gid != 0 { // .arena/ is the game's (plan P1.2 D16)
+		args = append(args, "-game-uid", strconv.Itoa(uid), "-game-gid", strconv.Itoa(gid))
+	}
+	if _, err := s.docker(ctx, args...); err != nil {
 		return err
 	}
 	s.remote = mockagent.NewRemote(mockagent.DockerExec(s.o.Docker, s.agent, agentBinary, driverAddr))
@@ -123,12 +137,12 @@ func (s *session) start(ctx context.Context) error {
 	}
 	s.logf("starting the game %s (%s)", s.game, s.o.Image)
 	s.created = append(s.created, s.game)
-	args := []string{"run", "-d", "--name", s.game, "--hostname", "game", "--network", s.net, "--label", label,
+	args = []string{"run", "-d", "--name", s.game, "--hostname", "game", "--network", s.net, "--label", label,
 		"-v", s.vol + ":/data", "-e", "FLUX_APP_NAME=" + s.o.App, "-e", fmt.Sprintf("AGENT_URL=http://%s:%d", s.agent, agentPort)}
 	for _, e := range s.o.Env {
 		args = append(args, "-e", e)
 	}
-	_, err := s.docker(ctx, append(args, s.o.Image)...)
+	_, err = s.docker(ctx, append(args, s.o.Image)...)
 	return err
 }
 
@@ -243,10 +257,10 @@ func (s *session) play(ctx context.Context) error {
 	return s.level1(ctx, o.Hellos[0].Body)
 }
 
-// checkPorts is items 1 and 9's ports: every declared port listens on 0.0.0.0 (or ::) within PortsWithin of the start,
-// as the game's own network namespace shows (a sidecar container sharing it lists the sockets, so it works for any
-// image and for UDP), and answers from the agent's container (TCP ports; a UDP port cannot be probed without the
-// game's protocol, so a wildcard UDP socket counts).
+// checkPorts is items 1 and 9's ports: every declared port listens on 0.0.0.0 (or ::) with its declared protocol
+// within PortsWithin of the start, as the game's own network namespace shows (a sidecar container sharing it lists the
+// sockets, so it works for any image and for UDP), and its TCP side answers from the agent's container (a UDP port
+// cannot be probed without the game's protocol, so its wildcard socket counts; the test client uses it).
 func (s *session) checkPorts(ctx context.Context, started time.Time) error {
 	deadline := started.Add(s.o.PortsWithin)
 	var socks []mockagent.Socket
@@ -282,17 +296,17 @@ func (s *session) checkPorts(ctx context.Context, started time.Time) error {
 	for _, p := range s.o.Ports {
 		tcp, udp := false, false
 		for _, k := range socks {
-			if k.Port == p {
-				tcp, udp = tcp || k.Proto == "tcp", udp || (k.Proto == "udp" && k.Wildcard())
+			if k.Port == p.Number {
+				tcp, udp = tcp || k.Proto == TCP, udp || (k.Proto == UDP && k.Wildcard())
 			}
 		}
-		switch {
-		case tcp:
-			if err := s.remote.Probe(ctx, s.game, []int{p}, s.o.ControlWithin); err != nil {
-				problems = append(problems, fmt.Sprintf("%s:%d does not answer from the agent's container: %v", s.game, p, err))
+		if p.Protocol != UDP && tcp {
+			if err := s.remote.Probe(ctx, s.game, []int{p.Number}, s.o.ControlWithin); err != nil {
+				problems = append(problems, fmt.Sprintf("%s:%d does not answer from the agent's container: %v", s.game, p.Number, err))
 			}
-		case !udp:
-			problems = append(problems, fmt.Sprintf("nothing reachable listens on port %d", p))
+		}
+		if (p.Protocol != UDP && !tcp) || (p.Protocol != TCP && !udp) {
+			problems = append(problems, fmt.Sprintf("nothing reachable listens on %s", p))
 		}
 	}
 	if len(problems) == 0 {
@@ -315,13 +329,14 @@ func (s *session) listening(ctx context.Context) ([]mockagent.Socket, error) {
 	return socks, json.Unmarshal([]byte(out), &socks)
 }
 
-// wildcard returns the ports with no socket on 0.0.0.0 or ::, and a description of every port.
-func wildcard(ports []int, socks []mockagent.Socket) (missing []int, detail string) {
+// wildcard returns the ports without a socket on 0.0.0.0 or :: for each of their protocols, and a description of
+// every port.
+func wildcard(ports []Port, socks []mockagent.Socket) (missing []Port, detail string) {
 	var parts []string
 	for _, p := range ports {
 		var wild, other []string
 		for _, k := range socks {
-			if k.Port != p {
+			if k.Port != p.Number {
 				continue
 			}
 			if k.Wildcard() {
@@ -330,15 +345,21 @@ func wildcard(ports []int, socks []mockagent.Socket) (missing []int, detail stri
 				other = appendNew(other, k.Proto+" on "+k.IP)
 			}
 		}
+		var lacking []string
+		for _, proto := range []string{TCP, UDP} {
+			if (p.Protocol == proto || p.Protocol == Both) && !slices.Contains(wild, proto) {
+				lacking = append(lacking, proto)
+			}
+		}
 		switch {
-		case len(wild) > 0:
-			parts = append(parts, fmt.Sprintf("%d (%s)", p, strings.Join(wild, ", ")))
+		case len(lacking) == 0:
+			parts = append(parts, fmt.Sprintf("%s (%s)", p, strings.Join(wild, ", ")))
 		case len(other) > 0:
 			missing = append(missing, p)
-			parts = append(parts, fmt.Sprintf("%d listens only %s", p, strings.Join(other, ", ")))
+			parts = append(parts, fmt.Sprintf("%s: no %s on 0.0.0.0, only %s", p, strings.Join(lacking, " or "), strings.Join(other, ", ")))
 		default:
 			missing = append(missing, p)
-			parts = append(parts, fmt.Sprintf("nothing listens on %d", p))
+			parts = append(parts, fmt.Sprintf("%s: no %s listens", p, strings.Join(lacking, " or ")))
 		}
 	}
 	return missing, strings.Join(parts, "; ")
@@ -385,7 +406,7 @@ func caps(h agentapi.Hello) []string {
 func (s *session) match(ctx context.Context, n int) (agentapi.MatchContext, error) {
 	id := fmt.Sprintf("m_%s_%d", s.o.App, n)
 	m, err := s.remote.Allocate(ctx, agentapi.MatchContext{
-		MatchId: id, MatchToken: "conformance", Port: s.o.Ports[0], ContainerPort: s.o.Ports[0],
+		MatchId: id, MatchToken: "conformance", Port: s.o.Ports[0].Number, ContainerPort: s.o.Ports[0].Number,
 		MaxDurationS: int(s.o.MatchLength / time.Second),
 		Players:      []agentapi.Player{{PlayerId: goodPlayer, Seat: mockagent.Seat(id, goodPlayer)}, {PlayerId: badPlayer, Seat: badSeat}},
 	})
@@ -450,7 +471,7 @@ func (s *session) level1(ctx context.Context, h agentapi.Hello) error {
 	}
 	if len(endpoints) > 0 {
 		const what = "the control port is not one of the game's published ports"
-		if slices.Contains(s.o.Ports, port) {
+		if slices.Contains(numbers(s.o.Ports), port) {
 			s.report.add(1, "control port", what, Fail, "controlPort %d is one of the build's ports %v", port, s.o.Ports)
 		} else {
 			s.report.add(1, "control port", what, Pass, "controlPort %d", port)
@@ -458,6 +479,10 @@ func (s *session) level1(ctx context.Context, h agentapi.Hello) error {
 	}
 
 	m1, err := s.match(ctx, 1)
+	if err != nil {
+		return err
+	}
+	clients, err := s.startClients(ctx, m1)
 	if err != nil {
 		return err
 	}
@@ -485,11 +510,14 @@ func (s *session) level1(ctx context.Context, h agentapi.Hello) error {
 			return slices.ContainsFunc(o.Ended, func(e mockagent.Timed[agentapi.MatchEnded]) bool { return e.Body.MatchId == id })
 		}
 	}
-	o, over, err := s.waitFor(ctx, m1.AllocatedAt.Add(s.o.ConfirmWithin+s.o.MatchLength+s.o.ExitWithin), ended(m1.MatchId))
+	o, over, err := s.waitFor(ctx, m1.AllocatedAt.Add(s.o.MatchLength+s.o.ExitWithin), ended(m1.MatchId))
 	if err != nil {
 		return err
 	}
 	status, detail := checkSeat(o, m1.MatchId, badPlayer)
+	if status == NotRun {
+		detail += "; " + s.clientsSaid(ctx, clients)
+	}
 	s.report.add(4, "seat", "a player whose seat the agent refuses is not admitted", status, "%s", detail)
 
 	if err := s.checkReset(ctx, over, len(o.Hellos)); err != nil {
@@ -522,7 +550,7 @@ func (s *session) checkReset(ctx context.Context, ended bool, hellos int) error 
 		if !st.Running {
 			s.report.add(8, "reset", what, Fail, "the game exited with code %d during its match", st.ExitCode)
 		} else {
-			s.report.add(8, "reset", what, NotRun, "the game did not send match/ended for its match within maxDurationS, so the check could not run (plan P1.2 Q6)")
+			s.report.add(8, "reset", what, Fail, "the game did not end its match by maxDurationS (%s after the allocation, plus %s) with match/ended", s.o.MatchLength, s.o.ExitWithin)
 		}
 		return nil
 	}
@@ -583,18 +611,34 @@ func (s *session) checkControl(ctx context.Context, h agentapi.Hello, port int, 
 	}
 	replies := make([]mockagent.CallReply, len(endpoints))
 	errs := make([]error, len(endpoints))
+	call := func(i int) {
+		e := endpoints[i]
+		req := mockagent.CallRequest{Method: e.Method, URL: base + e.Path, TimeoutMs: timeout}
+		if e.Method == "POST" || e.Method == "PUT" {
+			req.Body = "{}"
+		}
+		replies[i], errs[i] = s.remote.Call(ctx, req)
+	}
+	// All at once, except restart: a game that answers it without the secret exits, and the calls after it would
+	// find nothing listening. It goes alone, last.
 	var wg sync.WaitGroup
+	last := -1
 	for i, e := range endpoints {
-		wg.Go(func() {
-			req := mockagent.CallRequest{Method: e.Method, URL: base + e.Path, TimeoutMs: timeout}
-			if e.Method == "POST" || e.Method == "PUT" {
-				req.Body = "{}"
-			}
-			replies[i], errs[i] = s.remote.Call(ctx, req)
-		})
+		if e.Capability == "restart" {
+			last = i
+			continue
+		}
+		wg.Go(func() { call(i) })
 	}
 	wg.Wait()
+	if last >= 0 {
+		call(last)
+	}
 	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	st, err := s.state(ctx)
+	if err != nil {
 		return err
 	}
 	var missing, open []string
@@ -606,6 +650,9 @@ func (s *session) checkControl(ctx context.Context, h agentapi.Hello, port int, 
 			open = append(open, problem)
 		}
 	}
+	if !st.Running && len(open) > 0 {
+		missing = nil // the game exited on a call it should have refused: a missing answer proves nothing more
+	}
 	const servedWhat = "every declared capability is served"
 	if len(missing) == 0 {
 		s.report.add(2, "capabilities", servedWhat, Pass, "%d control endpoint(s) served", len(endpoints))
@@ -614,7 +661,7 @@ func (s *session) checkControl(ctx context.Context, h agentapi.Hello, port int, 
 	}
 	const secretWhat = "control calls without the slot secret get 401"
 	switch {
-	case len(missing) == len(endpoints): // nothing answered: item 2 says so
+	case len(missing) == len(endpoints) && len(open) == 0: // nothing answered: item 2 says so
 	case len(open) == 0:
 		s.report.add(5, "secret", secretWhat, Pass, "%d endpoint(s) refused the call", len(endpoints)-len(missing))
 	default:

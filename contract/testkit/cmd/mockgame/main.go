@@ -3,7 +3,9 @@
 // its volume is /data. The rest comes from the environment:
 //
 //	MOCKGAME_LEVEL           contract level, 0 to 3 (default 1)
-//	MOCKGAME_PORTS           container ports, comma-separated (default 7001)
+//	MOCKGAME_PORTS           container ports, comma-separated, each with an optional /transport (mockwire: udp, tcp,
+//	                         ws, quic, webtransport; default echo), e.g. 7001/quic,7002/ws (default 7001)
+//	MOCKGAME_JOINS           simulated (default) or clients: players join by connecting (contract/testkit/mockclient)
 //	MOCKGAME_MATCH_DURATION  a match's length unless maxDurationS is shorter (default 10s)
 //	MOCKGAME_MISBEHAVE       mockgame.Misbehaviour fields, comma-separated: a flag by name, a duration as Name=10s
 //
@@ -55,14 +57,20 @@ func config() (mockgame.Config, error) {
 		cfg.Level = l
 	}
 	if v := os.Getenv("MOCKGAME_PORTS"); v != "" {
+		cfg.Transports = map[int]string{}
 		for p := range strings.SplitSeq(v, ",") {
-			n, err := strconv.Atoi(strings.TrimSpace(p))
+			port, transport, _ := strings.Cut(strings.TrimSpace(p), "/")
+			n, err := strconv.Atoi(port)
 			if err != nil {
 				return cfg, fmt.Errorf("MOCKGAME_PORTS: %w", err)
 			}
 			cfg.Ports = append(cfg.Ports, n)
+			if transport != "" {
+				cfg.Transports[n] = transport
+			}
 		}
 	}
+	cfg.Joins = os.Getenv("MOCKGAME_JOINS")
 	if v := os.Getenv("MOCKGAME_MATCH_DURATION"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {

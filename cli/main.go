@@ -1,11 +1,14 @@
 // Command arena is the FluxArena CLI (Project Structure › arena-oss). It has one command so far:
 //
-//	arena contract test --image <ref> --agent-image <ref> [--ports 7001,7002] [--env KEY=VALUE]... [--json]
+//	arena contract test --image <ref> --agent-image <ref> [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...
+//	                    [--client-image <ref> [--client-env KEY=VALUE]...] [--json]
 //
 // runs the Arena Contract's conformance suite, levels 0 and 1 (contract/conformance, arena plan P1.2 T02), against a
-// game image on this machine's Docker and prints the report. --agent-image is the mock agent image (images/mockagent);
-// ARENA_MOCKAGENT_IMAGE sets it too. It exits 0 when the game passes, 1 when a check fails or could not run, and 2
-// when the suite itself cannot run.
+// game image on this machine's Docker and prints the report. --ports are the build's container ports with their
+// protocol (udp, tcp or both; default 7001/udp). --agent-image is the mock agent image (images/mockagent);
+// ARENA_MOCKAGENT_IMAGE sets it too. --client-image is the build's test client, which joins the game as a player
+// (plan P1.2 D14): without it, a game that only admits players who connect cannot pass level 1. It exits 0 when the
+// game passes, 1 when a check fails or could not run, and 2 when the suite itself cannot run.
 package main
 
 import (
@@ -17,7 +20,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -31,7 +33,8 @@ func main() {
 	os.Exit(code)
 }
 
-const usage = "usage: arena contract test --image <ref> --agent-image <ref> [--ports 7001,7002] [--env KEY=VALUE]... [--json]"
+const usage = "usage: arena contract test --image <ref> --agent-image <ref> [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...\n" +
+	"                           [--client-image <ref> [--client-env KEY=VALUE]...] [--json]"
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 || args[0] != "contract" || args[1] != "test" {
@@ -79,8 +82,10 @@ func parse(args []string, stderr io.Writer) (conformance.Options, bool, error) {
 	fs := flag.NewFlagSet("arena contract test", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o conformance.Options
-	var env envList
-	ports := fs.String("ports", "", "the container ports the build declares, comma-separated (default 7001)")
+	var env, clientEnv envList
+	ports := fs.String("ports", "", "the build's container ports and protocols (udp, tcp, both), comma-separated (default 7001/udp)")
+	fs.StringVar(&o.ClientImage, "client-image", "", "the build's test client, which joins the game as a player")
+	fs.Var(&clientEnv, "client-env", "an environment variable of the test client, KEY=VALUE (repeatable)")
 	fs.StringVar(&o.Image, "image", "", "the game image to check")
 	fs.StringVar(&o.AgentImage, "agent-image", os.Getenv("ARENA_MOCKAGENT_IMAGE"), "the mock agent image (images/mockagent)")
 	fs.Var(&env, "env", "an environment variable of the build, KEY=VALUE (repeatable)")
@@ -99,13 +104,16 @@ func parse(args []string, stderr io.Writer) (conformance.Options, bool, error) {
 	}
 	if *ports != "" {
 		for p := range strings.SplitSeq(*ports, ",") {
-			n, err := strconv.Atoi(strings.TrimSpace(p))
-			if err != nil || n < 1 || n > 65535 {
-				return o, false, fmt.Errorf("--ports: %q is not a port", p)
+			port, err := conformance.ParsePort(p)
+			if err != nil {
+				return o, false, fmt.Errorf("--ports: %w", err)
 			}
-			o.Ports = append(o.Ports, n)
+			o.Ports = append(o.Ports, port)
 		}
 	}
-	o.Env = env
+	if len(clientEnv) > 0 && o.ClientImage == "" {
+		return o, false, errors.New("--client-env needs --client-image")
+	}
+	o.Env, o.ClientEnv = env, clientEnv
 	return o, *asJSON, nil
 }

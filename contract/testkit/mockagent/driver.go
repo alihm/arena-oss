@@ -58,6 +58,11 @@ type CallReply struct {
 	Ms       int64  `json:"ms"`
 }
 
+// CertReply is the slot certificate's SHA-256 (hex), which clients pin.
+type CertReply struct {
+	SHA256 string `json:"sha256"`
+}
+
 // probeEvery is how often a probe retries a port that does not answer yet.
 const probeEvery = 200 * time.Millisecond
 
@@ -65,6 +70,7 @@ const probeEvery = 200 * time.Millisecond
 func (a *Agent) Driver() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /observed", func(w http.ResponseWriter, _ *http.Request) { reply(w, a.Observed(), nil) })
+	mux.HandleFunc("GET /cert", func(w http.ResponseWriter, _ *http.Request) { reply(w, CertReply{a.CertSHA256()}, nil) })
 	mux.HandleFunc("POST /allocate", func(w http.ResponseWriter, r *http.Request) {
 		var m agentapi.MatchContext
 		if !decode(w, r, &m) {
@@ -193,6 +199,13 @@ func (r *Remote) Observed(ctx context.Context) (Observations, error) {
 	var o Observations
 	err := r.do(ctx, http.MethodGet, "/observed", nil, &o)
 	return o, err
+}
+
+// CertSHA256 returns the slot certificate's SHA-256 (hex).
+func (r *Remote) CertSHA256(ctx context.Context) (string, error) {
+	var c CertReply
+	err := r.do(ctx, http.MethodGet, "/cert", nil, &c)
+	return c.SHA256, err
 }
 
 // Allocate hands m to the game, as Agent.Allocate.

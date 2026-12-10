@@ -363,7 +363,7 @@ export interface components {
             backfill?: boolean;
             /** Format: date-time */
             allocatedAt: string;
-            /** @description The build's maximum match length; the match ends at the latest then. */
+            /** @description The build's maximum match length. A game of level 1 or more ends the match no later than `maxDurationS` after `allocatedAt` and reports it with `POST /v1/match/ended`; a level 0 game that has not ended it by then is asked to restart. */
             maxDurationS: number;
         };
         /** @description The game's liveness and load, sent every `heartbeatMs`. */

@@ -2,6 +2,7 @@
 // does (arena plan P1.2 T02, D11):
 //
 //	mockagent serve [-agent :7070] [-driver 127.0.0.1:7090] [-data /game] [-slot id] [-heartbeat-ms 5000]
+//	                [-game-uid n] [-game-gid n]
 //	mockagent pipe <addr>   copies standard input to addr and addr to standard output (the driver's transport)
 //	mockagent listening     prints the listening sockets of this network namespace as JSON
 package main
@@ -58,10 +59,19 @@ func serve(args []string) error {
 	data := fs.String("data", "/game", "the game's volume as the agent sees it")
 	slot := fs.String("slot", "", "slot ID")
 	beat := fs.Int("heartbeat-ms", 0, "heartbeat interval asked for in the hello reply (default 5000)")
+	uid := fs.Int("game-uid", -1, "the game's user: owns .arena/ and the files written there (default: unchanged)")
+	gid := fs.Int("game-gid", -1, "the game's group (default: the game's user)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	a, err := mockagent.New(mockagent.Config{SlotID: *slot, DataDir: *data, HeartbeatMs: *beat})
+	cfg := mockagent.Config{SlotID: *slot, DataDir: *data, HeartbeatMs: *beat}
+	if *uid >= 0 {
+		cfg.GameUID = uid
+	}
+	if *gid >= 0 {
+		cfg.GameGID = gid
+	}
+	a, err := mockagent.New(cfg)
 	if err != nil {
 		return err
 	}
