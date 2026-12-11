@@ -137,6 +137,16 @@ func (s *Slot) read(name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxEnded))
 }
 
+// MatchJSON returns .arena/match.json as the agent wrote it, or nil while the slot holds no match (plan P1.2 D32).
+// The game may have replaced it: anything but a regular file of the volume is refused, and at most maxEnded bytes are
+// read.
+func (s *Slot) MatchJSON() ([]byte, error) {
+	if !s.exists(matchFile) {
+		return nil, nil
+	}
+	return s.read(matchFile)
+}
+
 // takeEnded reads and removes a level 0 game's .arena/ended: whether it was there, and the results JSON it holds.
 func (s *Slot) takeEnded() (bool, json.RawMessage) {
 	if !s.exists(endedFile) {

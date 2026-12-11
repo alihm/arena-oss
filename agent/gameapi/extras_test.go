@@ -315,3 +315,59 @@ func TestSettingsApplied(t *testing.T) {
 		t.Errorf("defaults not back: %+v", r.s.settings())
 	}
 }
+
+// TestMatchJSONInspect: inspect returns match.json as written while a match is held, nothing once it ended, and
+// never what a link or a FIFO the game put in its place leads to (plan P1.2 D32).
+func TestMatchJSONInspect(t *testing.T) {
+	r := newRig(t, false)
+	if err := r.s.Apply(&natsapi.SlotConfig{Version: "v", GameUid: uint32(os.Getuid()), GameGid: uint32(os.Getgid())}); err != nil { //nolint:gosec // uid, gid
+		t.Fatal(err)
+	}
+	r.s.mu.Lock()
+	r.s.gameReady = true
+	r.s.mu.Unlock()
+	if b, err := r.s.MatchJSON(); b != nil || err != nil {
+		t.Fatalf("before a match: %q %v", b, err)
+	}
+	m := r.match("m1", 60)
+	if _, reason := r.s.Allocate(m); reason != "" {
+		t.Fatal(reason)
+	}
+	b, err := r.s.MatchJSON()
+	written, _ := os.ReadFile(filepath.Join(r.dir, ".arena/match.json"))
+	if err != nil || !strings.Contains(string(b), `"m1"`) || string(b) != string(written) {
+		t.Fatalf("while held: %q %v", b, err)
+	}
+	match := filepath.Join(r.dir, ".arena/match.json")
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, plant := range map[string]func() error{
+		"a link out of the volume": func() error { return os.Symlink(outside, match) },
+		"a link to the secret":     func() error { return os.Symlink(filepath.Join(r.dir, ".arena/secret"), match) },
+		"a FIFO":                   func() error { return syscall.Mkfifo(match, 0o644) },
+	} {
+		_ = os.Remove(match)
+		if err := plant(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if b, err := r.s.MatchJSON(); err == nil || len(b) != 0 {
+				t.Errorf("%s: %q %v, want a refusal", name, b, err)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: blocked", name)
+		}
+	}
+	_ = os.Remove(match)
+	r.s.end("m1", "test", 0, nil, "reset")
+	if b, err := r.s.MatchJSON(); b != nil || err != nil {
+		t.Fatalf("after the match: %q %v", b, err)
+	}
+}

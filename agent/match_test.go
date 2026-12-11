@@ -119,8 +119,17 @@ func TestMatchOverNATS(t *testing.T) {
 			t.Fatalf("event %v, want %s", &e, want)
 		}
 	}
-	b, _ := proto.Marshal(&natsapi.Control{Command: &natsapi.Control_Drain{Drain: true}})
+	b, _ := proto.Marshal(&natsapi.Control{Command: &natsapi.Control_Inspect_{Inspect: &natsapi.Control_Inspect{}}})
 	m, err := nc.Request("slot.s1.control", b, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ir natsapi.ControlReply
+	if err := proto.Unmarshal(m.Data, &ir); err != nil || ir.GetError() != "" || len(ir.GetMatchJson()) != 0 {
+		t.Fatalf("inspect after the match: %q %q %v", ir.GetMatchJson(), ir.GetError(), err)
+	}
+	b, _ = proto.Marshal(&natsapi.Control{Command: &natsapi.Control_Drain{Drain: true}})
+	m, err = nc.Request("slot.s1.control", b, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -924,6 +924,7 @@ type Control struct {
 	//	*Control_Restart_
 	//	*Control_ConfigChanged_
 	//	*Control_DebugExit_
+	//	*Control_Inspect_
 	Command       isControl_Command `protobuf_oneof:"command"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1002,6 +1003,15 @@ func (x *Control) GetDebugExit() *Control_DebugExit {
 	return nil
 }
 
+func (x *Control) GetInspect() *Control_Inspect {
+	if x != nil {
+		if x, ok := x.Command.(*Control_Inspect_); ok {
+			return x.Inspect
+		}
+	}
+	return nil
+}
+
 type isControl_Command interface {
 	isControl_Command()
 }
@@ -1027,6 +1037,11 @@ type Control_DebugExit_ struct {
 	DebugExit *Control_DebugExit `protobuf:"bytes,4,opt,name=debug_exit,json=debugExit,proto3,oneof"`
 }
 
+type Control_Inspect_ struct {
+	// Send back the slot's .arena/match.json as the agent wrote it, for opsconsole's slot panel (plan P1.2 D32).
+	Inspect *Control_Inspect `protobuf:"bytes,5,opt,name=inspect,proto3,oneof"`
+}
+
 func (*Control_Drain) isControl_Command() {}
 
 func (*Control_Restart_) isControl_Command() {}
@@ -1035,10 +1050,14 @@ func (*Control_ConfigChanged_) isControl_Command() {}
 
 func (*Control_DebugExit_) isControl_Command() {}
 
+func (*Control_Inspect_) isControl_Command() {}
+
 // ControlReply is the agent's answer: empty, or why it could not.
 type ControlReply struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Error string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	// The reply to inspect: the bytes of .arena/match.json, empty while the slot holds no match.
+	MatchJson     []byte `protobuf:"bytes,2,opt,name=match_json,json=matchJson,proto3" json:"match_json,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1078,6 +1097,13 @@ func (x *ControlReply) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *ControlReply) GetMatchJson() []byte {
+	if x != nil {
+		return x.MatchJson
+	}
+	return nil
 }
 
 // SlotConfigRequest is the agent's request on slot.{slotId}.config, at start and after Control.config_changed.
@@ -2003,6 +2029,42 @@ func (*Control_DebugExit) Descriptor() ([]byte, []int) {
 	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9, 2}
 }
 
+type Control_Inspect struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Control_Inspect) Reset() {
+	*x = Control_Inspect{}
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Control_Inspect) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Control_Inspect) ProtoMessage() {}
+
+func (x *Control_Inspect) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Control_Inspect.ProtoReflect.Descriptor instead.
+func (*Control_Inspect) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9, 3}
+}
+
 type LogBatch_LogLine struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	At    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=at,proto3" json:"at,omitempty"`
@@ -2017,7 +2079,7 @@ type LogBatch_LogLine struct {
 
 func (x *LogBatch_LogLine) Reset() {
 	*x = LogBatch_LogLine{}
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2029,7 +2091,7 @@ func (x *LogBatch_LogLine) String() string {
 func (*LogBatch_LogLine) ProtoMessage() {}
 
 func (x *LogBatch_LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2154,20 +2216,24 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x04next\x18\x04 \x01(\tR\x04next\x1a%\n" +
 	"\bWatchdog\x12\x19\n" +
 	"\bsilent_s\x18\x01 \x01(\rR\asilentSB\a\n" +
-	"\x05event\"\xa6\x02\n" +
+	"\x05event\"\xe8\x02\n" +
 	"\aControl\x12\x16\n" +
 	"\x05drain\x18\x01 \x01(\bH\x00R\x05drain\x125\n" +
 	"\arestart\x18\x02 \x01(\v2\x19.agent.v1.Control.RestartH\x00R\arestart\x12H\n" +
 	"\x0econfig_changed\x18\x03 \x01(\v2\x1f.agent.v1.Control.ConfigChangedH\x00R\rconfigChanged\x12<\n" +
 	"\n" +
-	"debug_exit\x18\x04 \x01(\v2\x1b.agent.v1.Control.DebugExitH\x00R\tdebugExit\x1a\x1b\n" +
+	"debug_exit\x18\x04 \x01(\v2\x1b.agent.v1.Control.DebugExitH\x00R\tdebugExit\x125\n" +
+	"\ainspect\x18\x05 \x01(\v2\x19.agent.v1.Control.InspectH\x00R\ainspect\x1a\x1b\n" +
 	"\aRestart\x12\x10\n" +
 	"\x03now\x18\x01 \x01(\bR\x03now\x1a\x0f\n" +
 	"\rConfigChanged\x1a\v\n" +
-	"\tDebugExitB\t\n" +
-	"\acommand\"$\n" +
+	"\tDebugExit\x1a\t\n" +
+	"\aInspectB\t\n" +
+	"\acommand\"C\n" +
 	"\fControlReply\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"-\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12\x1d\n" +
+	"\n" +
+	"match_json\x18\x02 \x01(\fR\tmatchJson\"-\n" +
 	"\x11SlotConfigRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\"\xc9\x04\n" +
 	"\n" +
@@ -2263,7 +2329,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(SlotConfig_Recycle)(0),       // 0: agent.v1.SlotConfig.Recycle
 	(SlotConfig_Readiness)(0),     // 1: agent.v1.SlotConfig.Readiness
@@ -2291,20 +2357,21 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*Control_Restart)(nil),       // 23: agent.v1.Control.Restart
 	(*Control_ConfigChanged)(nil), // 24: agent.v1.Control.ConfigChanged
 	(*Control_DebugExit)(nil),     // 25: agent.v1.Control.DebugExit
-	(*LogBatch_LogLine)(nil),      // 26: agent.v1.LogBatch.LogLine
-	(*timestamppb.Timestamp)(nil), // 27: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 28: google.protobuf.Duration
+	(*Control_Inspect)(nil),       // 26: agent.v1.Control.Inspect
+	(*LogBatch_LogLine)(nil),      // 27: agent.v1.LogBatch.LogLine
+	(*timestamppb.Timestamp)(nil), // 28: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 29: google.protobuf.Duration
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	3,  // 0: agent.v1.Announce.ports:type_name -> agent.v1.Port
 	4,  // 1: agent.v1.Announce.game:type_name -> agent.v1.Game
-	27, // 2: agent.v1.Announce.sent_at:type_name -> google.protobuf.Timestamp
+	28, // 2: agent.v1.Announce.sent_at:type_name -> google.protobuf.Timestamp
 	5,  // 3: agent.v1.Game.matches:type_name -> agent.v1.RunningMatch
-	27, // 4: agent.v1.Game.last_heartbeat:type_name -> google.protobuf.Timestamp
+	28, // 4: agent.v1.Game.last_heartbeat:type_name -> google.protobuf.Timestamp
 	7,  // 5: agent.v1.Match.players:type_name -> agent.v1.Player
-	27, // 6: agent.v1.Match.allocated_at:type_name -> google.protobuf.Timestamp
+	28, // 6: agent.v1.Match.allocated_at:type_name -> google.protobuf.Timestamp
 	6,  // 7: agent.v1.AllocateRequest.match:type_name -> agent.v1.Match
-	27, // 8: agent.v1.MatchEvent.at:type_name -> google.protobuf.Timestamp
+	28, // 8: agent.v1.MatchEvent.at:type_name -> google.protobuf.Timestamp
 	19, // 9: agent.v1.MatchEvent.confirmed:type_name -> agent.v1.MatchEvent.Confirmed
 	20, // 10: agent.v1.MatchEvent.failed:type_name -> agent.v1.MatchEvent.Failed
 	21, // 11: agent.v1.MatchEvent.ended:type_name -> agent.v1.MatchEvent.Ended
@@ -2312,30 +2379,31 @@ var file_agent_v1_agent_proto_depIdxs = []int32{
 	23, // 13: agent.v1.Control.restart:type_name -> agent.v1.Control.Restart
 	24, // 14: agent.v1.Control.config_changed:type_name -> agent.v1.Control.ConfigChanged
 	25, // 15: agent.v1.Control.debug_exit:type_name -> agent.v1.Control.DebugExit
-	0,  // 16: agent.v1.SlotConfig.recycle:type_name -> agent.v1.SlotConfig.Recycle
-	1,  // 17: agent.v1.SlotConfig.readiness:type_name -> agent.v1.SlotConfig.Readiness
-	15, // 18: agent.v1.SlotConfig.settings:type_name -> agent.v1.AgentSettings
-	27, // 19: agent.v1.SlotConfig.term_end:type_name -> google.protobuf.Timestamp
-	28, // 20: agent.v1.AgentSettings.announce:type_name -> google.protobuf.Duration
-	28, // 21: agent.v1.AgentSettings.heartbeat:type_name -> google.protobuf.Duration
-	28, // 22: agent.v1.AgentSettings.watchdog:type_name -> google.protobuf.Duration
-	28, // 23: agent.v1.AgentSettings.confirm:type_name -> google.protobuf.Duration
-	28, // 24: agent.v1.AgentSettings.jwks_refresh:type_name -> google.protobuf.Duration
-	28, // 25: agent.v1.AgentSettings.log_flush:type_name -> google.protobuf.Duration
-	28, // 26: agent.v1.AgentSettings.dump_scan:type_name -> google.protobuf.Duration
-	28, // 27: agent.v1.AgentSettings.expiry_margin:type_name -> google.protobuf.Duration
-	28, // 28: agent.v1.AgentSettings.steal_every:type_name -> google.protobuf.Duration
-	26, // 29: agent.v1.LogBatch.lines:type_name -> agent.v1.LogBatch.LogLine
-	17, // 30: agent.v1.LogBatch.dumps:type_name -> agent.v1.CrashDump
-	27, // 31: agent.v1.CrashDump.modified:type_name -> google.protobuf.Timestamp
-	28, // 32: agent.v1.NodeSample.window:type_name -> google.protobuf.Duration
-	27, // 33: agent.v1.NodeSample.at:type_name -> google.protobuf.Timestamp
-	27, // 34: agent.v1.LogBatch.LogLine.at:type_name -> google.protobuf.Timestamp
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	26, // 16: agent.v1.Control.inspect:type_name -> agent.v1.Control.Inspect
+	0,  // 17: agent.v1.SlotConfig.recycle:type_name -> agent.v1.SlotConfig.Recycle
+	1,  // 18: agent.v1.SlotConfig.readiness:type_name -> agent.v1.SlotConfig.Readiness
+	15, // 19: agent.v1.SlotConfig.settings:type_name -> agent.v1.AgentSettings
+	28, // 20: agent.v1.SlotConfig.term_end:type_name -> google.protobuf.Timestamp
+	29, // 21: agent.v1.AgentSettings.announce:type_name -> google.protobuf.Duration
+	29, // 22: agent.v1.AgentSettings.heartbeat:type_name -> google.protobuf.Duration
+	29, // 23: agent.v1.AgentSettings.watchdog:type_name -> google.protobuf.Duration
+	29, // 24: agent.v1.AgentSettings.confirm:type_name -> google.protobuf.Duration
+	29, // 25: agent.v1.AgentSettings.jwks_refresh:type_name -> google.protobuf.Duration
+	29, // 26: agent.v1.AgentSettings.log_flush:type_name -> google.protobuf.Duration
+	29, // 27: agent.v1.AgentSettings.dump_scan:type_name -> google.protobuf.Duration
+	29, // 28: agent.v1.AgentSettings.expiry_margin:type_name -> google.protobuf.Duration
+	29, // 29: agent.v1.AgentSettings.steal_every:type_name -> google.protobuf.Duration
+	27, // 30: agent.v1.LogBatch.lines:type_name -> agent.v1.LogBatch.LogLine
+	17, // 31: agent.v1.LogBatch.dumps:type_name -> agent.v1.CrashDump
+	28, // 32: agent.v1.CrashDump.modified:type_name -> google.protobuf.Timestamp
+	29, // 33: agent.v1.NodeSample.window:type_name -> google.protobuf.Duration
+	28, // 34: agent.v1.NodeSample.at:type_name -> google.protobuf.Timestamp
+	28, // 35: agent.v1.LogBatch.LogLine.at:type_name -> google.protobuf.Timestamp
+	36, // [36:36] is the sub-list for method output_type
+	36, // [36:36] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -2355,6 +2423,7 @@ func file_agent_v1_agent_proto_init() {
 		(*Control_Restart_)(nil),
 		(*Control_ConfigChanged_)(nil),
 		(*Control_DebugExit_)(nil),
+		(*Control_Inspect_)(nil),
 	}
 	file_agent_v1_agent_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
@@ -2363,7 +2432,7 @@ func file_agent_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   25,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
