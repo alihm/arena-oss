@@ -471,7 +471,6 @@ func (g *Game) match(ctx context.Context, m agentapi.MatchContext) (agentapi.Mat
 			return "", err
 		}
 	}
-	var admitted []string
 	for _, p := range m.Players {
 		if g.cfg.Joins == JoinsClients {
 			break // players join by connecting (players.go)
@@ -481,14 +480,12 @@ func (g *Game) match(ctx context.Context, m agentapi.MatchContext) (agentapi.Mat
 			return "", err
 		}
 		if resp.JSON200 != nil && (resp.JSON200.Ok || g.cfg.Misbehave.IgnoreJoinVerdict) {
-			admitted = append(admitted, p.PlayerId)
+			continue
 		}
-	}
-	slices.Sort(admitted)
-	if g.cfg.Joins == JoinsSimulated {
+		// A refused player leaves the room at once; the others stay as they are, so a kick that came meanwhile holds.
 		g.mu.Lock()
-		if g.room != nil {
-			g.room.Players = admitted
+		if g.room != nil && g.room.Match.MatchId == m.MatchId {
+			g.room.Players = slices.DeleteFunc(g.room.Players, func(id string) bool { return id == p.PlayerId })
 		}
 		g.mu.Unlock()
 	}
