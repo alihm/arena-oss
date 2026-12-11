@@ -80,9 +80,8 @@ export interface paths {
         /**
          * Report liveness and load; receive the drain and restart flags (level 1).
          * @description Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Three
-         *     missed heartbeats (15 s) while it holds a match
-         *     trip the agent's watchdog. On `restart: true` the game exits with code 0 once its current matches end, and
-         *     FluxOS restarts the container at once.
+         *     missed heartbeats (15 s) while it holds a match trip the agent's watchdog. On `restart: true` the game exits
+         *     with code 0 once its current matches end, and FluxOS restarts the container at once.
          */
         post: operations["heartbeat"];
         delete?: never;

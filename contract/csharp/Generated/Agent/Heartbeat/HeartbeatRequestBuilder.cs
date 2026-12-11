@@ -34,7 +34,7 @@ namespace FluxArena.Contract.Agent.Heartbeat
         {
         }
         /// <summary>
-        /// Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Threemissed heartbeats (15 s) while it holds a matchtrip the agent&apos;s watchdog. On `restart: true` the game exits with code 0 once its current matches end, andFluxOS restarts the container at once.
+        /// Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Threemissed heartbeats (15 s) while it holds a match trip the agent&apos;s watchdog. On `restart: true` the game exitswith code 0 once its current matches end, and FluxOS restarts the container at once.
         /// </summary>
         /// <returns>A <see cref="global::FluxArena.Contract.Agent.Models.HeartbeatReply"/></returns>
         /// <param name="body">The game&apos;s liveness and load, sent every `heartbeatMs`.</param>
@@ -59,7 +59,7 @@ namespace FluxArena.Contract.Agent.Heartbeat
             return await RequestAdapter.SendAsync<global::FluxArena.Contract.Agent.Models.HeartbeatReply>(requestInfo, global::FluxArena.Contract.Agent.Models.HeartbeatReply.CreateFromDiscriminatorValue, errorMapping, cancellationToken).ConfigureAwait(false);
         }
         /// <summary>
-        /// Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Threemissed heartbeats (15 s) while it holds a matchtrip the agent&apos;s watchdog. On `restart: true` the game exits with code 0 once its current matches end, andFluxOS restarts the container at once.
+        /// Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Threemissed heartbeats (15 s) while it holds a match trip the agent&apos;s watchdog. On `restart: true` the game exitswith code 0 once its current matches end, and FluxOS restarts the container at once.
         /// </summary>
         /// <returns>A <see cref="RequestInformation"/></returns>
         /// <param name="body">The game&apos;s liveness and load, sent every `heartbeatMs`.</param>
