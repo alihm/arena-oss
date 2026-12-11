@@ -24,6 +24,7 @@ import (
 
 const (
 	agentImage     = "arena-oss-test/mockagent:dev"
+	realAgentImage = "arena-oss-test/agent:dev" // the agent itself, in its driver mode (plan P1.2 T04)
 	gameImage      = "arena-oss-test/mockgame:dev"
 	gameUIDImage   = "arena-oss-test/mockgame:uid"   // runs as 65532:65532
 	gameNamedImage = "arena-oss-test/mockgame:named" // runs as the user "game" of its /etc/passwd (1234:1234)
@@ -51,8 +52,9 @@ func buildImages() error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	for _, bin := range []string{"mockagent", "mockgame", "mockclient"} {
-		build := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, bin), "../testkit/cmd/"+bin)
+	for bin, pkg := range map[string]string{"mockagent": "../testkit/cmd/mockagent", "mockgame": "../testkit/cmd/mockgame",
+		"mockclient": "../testkit/cmd/mockclient", "agent": "../../agent/cmd/agent"} {
+		build := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, bin), pkg)
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
 		if out, err := build.CombinedOutput(); err != nil {
 			return fmt.Errorf("go build %s: %w: %s", bin, err, out)
@@ -63,6 +65,7 @@ func buildImages() error {
 	}
 	for image, df := range map[string]string{
 		agentImage:     "COPY mockagent /mockagent\nENTRYPOINT [\"/mockagent\"]",
+		realAgentImage: "COPY agent /agent\nENTRYPOINT [\"/agent\"]",
 		gameImage:      "COPY mockgame /mockgame\nENTRYPOINT [\"/mockgame\"]",
 		gameUIDImage:   "COPY mockgame /mockgame\nUSER 65532:65532\nENTRYPOINT [\"/mockgame\"]",
 		gameNamedImage: "COPY mockgame /mockgame\nCOPY passwd /etc/passwd\nUSER game\nENTRYPOINT [\"/mockgame\"]",
@@ -231,15 +234,54 @@ func TestMisbehaviourFailsItsCheck(t *testing.T) {
 				o = overClients(o, c.client)
 			}
 			r := run(t, o)
-			var failed []int
-			for _, ch := range r.Checks {
-				if ch.Status == Fail && !slices.Contains(failed, ch.Item) {
-					failed = append(failed, ch.Item)
-				}
+			if failed := failedItems(r); !slices.Equal(failed, c.items) || r.Level != -1 {
+				t.Errorf("failed items %v, level %d; want items %v and no level", failedItems(r), r.Level, c.items)
 			}
-			slices.Sort(failed)
-			if !slices.Equal(failed, c.items) || r.Level != -1 {
-				t.Errorf("failed items %v, level %d; want items %v and no level", failed, r.Level, c.items)
+		})
+	}
+}
+
+// failedItems are the items with a failed check, in order.
+func failedItems(r *Report) []int {
+	var failed []int
+	for _, ch := range r.Checks {
+		if ch.Status == Fail && !slices.Contains(failed, ch.Item) {
+			failed = append(failed, ch.Item)
+		}
+	}
+	slices.Sort(failed)
+	return failed
+}
+
+// TestRealAgent (plan P1.2 T04): the suite passes the mock game at levels 0 to 3 with the agent itself in place of
+// the mock agent, so the agent and the contract's checks agree; and a game that breaks a rule the agent enforces
+// still fails that item.
+func TestRealAgent(t *testing.T) {
+	images(t)
+	for _, c := range []struct {
+		name      string
+		level     int
+		misbehave string
+		want      int
+		fails     []int
+	}{
+		{"level0", 0, "", 0, nil},
+		{"level1", 1, "", 1, nil},
+		{"level3", 3, "", 1, nil},
+		{"level1-without-hello", 1, "NoHello", 0, nil},
+		{"ignore-join-verdict", 1, "IgnoreJoinVerdict", 1, []int{4}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			o := fast(c.level, c.misbehave)
+			o.AgentImage, o.AgentBinary = realAgentImage, "/agent"
+			r := run(t, o)
+			if c.fails == nil {
+				wantPass(t, r, c.want)
+				return
+			}
+			if got := failedItems(r); !slices.Equal(got, c.fails) {
+				t.Errorf("failed items %v, want %v", got, c.fails)
 			}
 		})
 	}

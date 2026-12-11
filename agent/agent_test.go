@@ -42,7 +42,7 @@ func testConfig(t *testing.T, url string) Config {
 	return Config{SlotID: "s1", BootstrapToken: "token", NATSURLs: []string{url}, NodeIP: "203.0.113.10",
 		GamePorts: []int{7001, 7002}, PublicPorts: []int{23411, 23412}, StateDir: t.TempDir(), Version: "test",
 		AnnounceEvery: 50 * time.Millisecond, JWKSRefresh: time.Hour, RequestTimeout: time.Second, RetryWait: 100 * time.Millisecond,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		GameDir: t.TempDir(), APIAddr: "127.0.0.1:0", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 func run(t *testing.T, cfg Config) *Agent {

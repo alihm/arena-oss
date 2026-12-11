@@ -15,7 +15,7 @@ export KIOTA_TUTORIAL_ENABLED := false
 # MOD=<path> limits tests to one component, e.g. MOD=agent or MOD=contract/testkit.
 PKGS := $(if $(MOD),./$(MOD)/...,./...)
 
-.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build image-probe image-mockagent check check-reset
+.PHONY: help bootstrap doctor sources sources-check gen gen-check lint test e2e ui ui-visual ui-a11y build image-probe image-mockagent image-agent check check-reset
 
 # A step of `make check` with nothing to test yet prints SKIPPED and is listed again when check ends, so a pass
 # never hides an empty layer (arena plan P1.0 D27).
@@ -88,6 +88,11 @@ MOCKAGENT_VERSION = $(shell tr -d '[:space:]' < images/mockagent/VERSION)
 
 image-mockagent: ## Build the conformance suite's mock agent locally as arena:mockagent-<version> (P1.2 T02); CI publishes it (D11)
 	docker build -q --build-arg GO_VERSION=$(GO_VERSION) -f images/mockagent/Dockerfile -t arena:mockagent-$(MOCKAGENT_VERSION) .
+
+AGENT_VERSION = $(shell tr -d '[:space:]' < images/agent/VERSION)
+
+image-agent: ## Build the agent locally as arena:agent-<version> (P1.2 T03, T04); publishing it is T08
+	docker build -q --build-arg GO_VERSION=$(GO_VERSION) --build-arg VERSION=$(AGENT_VERSION) -f images/agent/Dockerfile -t arena:agent-$(AGENT_VERSION) .
 
 check: check-reset doctor gen-check lint test build ## The gate before every push (arena plan P1.0 D24): doctor, gen-check, lint, test, build; lists skipped steps (D27)
 	@if [ -s $(SKIPPED) ]; then n=$$(wc -l < $(SKIPPED)); echo "check: $$n step(s) tested nothing:"; sed 's/^/  /' $(SKIPPED); fi

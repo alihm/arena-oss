@@ -27,7 +27,7 @@ container on the committed tree. A step with nothing to test prints SKIPPED and 
   it. Breaking changes follow Architecture › Code generation and releases.
 - **The specs are the source:** edit `contract/openapi/*.yaml`, then `make gen`; never edit `contract/schemas/`, the
   `*.gen.go` files, `contract/ts/src/gen/` or `contract/csharp/Generated/` (arena plan P1.2 D8). The agent's NATS
-  messages, `agent/natsapi/*.pb.go`, come from arena's `api/proto/agent` through arena's `make gen` (arena plan P1.2 D19).
+  messages, `agent/natsapi/*.pb.go`, come from arena's `api/proto/agent` through arena's `make gen` (arena plan P1.2 D10).
 - **No hard-coded tunables** in the agent: its settings arrive over NATS from arena's `settings` service.
 - **Human review** for the paths in `CODEOWNERS`.
 - **Git:** a feature branch, small commits ending with the co-author line; push only after `make check` passes; never

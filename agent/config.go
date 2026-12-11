@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/runonflux/arena-oss/agent/gameapi"
 )
 
 // Config is what the agent runs with. FromEnv fills it from the slot's environment (Architecture › The agent,
@@ -30,6 +33,20 @@ type Config struct {
 	StateDir string
 	// Version is the agent's version, announced.
 	Version string
+	// GameHost is where the game container answers (GAME_HOST, fluxgame_<app>; Architecture › The agent, step 3).
+	GameHost string
+	// GameDir is the game's volume as the agent sees it (default /game: the spec mounts it as 0:/game; AGENT_GAME_DIR
+	// overrides it).
+	GameDir string
+	// APIAddr is where the agent API listens (default :7070, never published; plan P1.2 D1). APIListener, when set,
+	// is used instead (tests).
+	APIAddr     string
+	APIListener net.Listener
+	// WrapAPI, when set, wraps the agent API's handler (tests record the game's calls with it).
+	WrapAPI func(http.Handler) http.Handler
+	// Game holds the game side's times (heartbeat, watchdog, confirmation, hello, probes); its other fields are the
+	// agent's own.
+	Game gameapi.Config
 
 	// AnnounceEvery is the announce interval (default 5 s).
 	AnnounceEvery time.Duration
@@ -48,7 +65,7 @@ type Config struct {
 func FromEnv(getenv func(string) string) (Config, error) {
 	c := Config{
 		SlotID: getenv("SLOT_ID"), BootstrapToken: getenv("BOOTSTRAP_TOKEN"), NodeIP: getenv("FLUX_NODE_HOST_IP"),
-		StateDir: "/agent",
+		StateDir: "/agent", GameHost: getenv("GAME_HOST"), GameDir: getenv("AGENT_GAME_DIR"),
 	}
 	if v := getenv("AGENT_STATE_DIR"); v != "" {
 		c.StateDir = v
@@ -141,6 +158,12 @@ func (c *Config) defaults() {
 	}
 	if c.Version == "" {
 		c.Version = "dev"
+	}
+	if c.GameDir == "" {
+		c.GameDir = "/game"
+	}
+	if c.APIAddr == "" {
+		c.APIAddr = ":7070"
 	}
 	if c.Log == nil {
 		c.Log = slog.Default()

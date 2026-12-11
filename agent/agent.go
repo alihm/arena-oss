@@ -8,6 +8,10 @@
 //   - announce: the slot's ports, every 5 s on slot.<id>.announce;
 //   - the join-token keys (JWKS), asked for on slot.<id>.jwks and kept (arena plan P1.2 D3, D7).
 //
+// Its second part (T04) is the game side, in gameapi: the agent API on :7070, matches from slot.<id>.allocate,
+// control commands from slot.<id>.control, the slot config from slot.<id>.config, and match events on
+// slot.<id>.match (arena plan P1.2 D20–D23).
+//
 // The subjects are arena's (api/nats/subjects.yaml); the payloads are in natsapi.
 package agent
 
@@ -23,6 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/runonflux/arena-oss/agent/gameapi"
 	"github.com/runonflux/arena-oss/agent/natsapi"
 )
 
@@ -35,8 +40,11 @@ const (
 
 // Agent is a running agent.
 type Agent struct {
-	cfg Config
-	key *identity
+	cfg         Config
+	key         *identity
+	slot        *gameapi.Slot
+	changed     chan struct{} // announce now
+	reconfigure chan struct{} // ask for the slot config again
 
 	mu      sync.Mutex
 	nc      *nats.Conn
@@ -55,14 +63,30 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Agent{cfg: cfg, key: key, keys: map[string]json.RawMessage{}}, nil
+	a := &Agent{cfg: cfg, key: key, keys: map[string]json.RawMessage{}, changed: make(chan struct{}, 1),
+		reconfigure: make(chan struct{}, 1)}
+	if a.slot, err = a.newSlot(); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 // PublicKey is the agent's identity as agentgw records it.
 func (a *Agent) PublicKey() string { return a.key.public }
 
-// Run connects, announces and keeps the join-token keys until ctx ends.
+// Run serves the game, connects, announces, keeps the join-token keys and the slot config, and takes matches and
+// control commands until ctx ends. The game is served from the start: it may say hello before the agent reaches
+// NATS.
 func (a *Agent) Run(ctx context.Context) error {
+	defer func() { _ = a.slot.Close() }()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	ctx, cancel := context.WithCancel(ctx) // stops the server and goroutines below whichever way Run returns
+	defer cancel()
+	if err := a.serveAPI(ctx); err != nil {
+		return err
+	}
+	wg.Go(func() { _ = a.slot.Run(ctx) })
 	nc, err := a.connect(ctx)
 	if err != nil {
 		return err
@@ -72,10 +96,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.nc = nc
 	a.mu.Unlock()
 	a.cfg.Log.Info("agent connected", "slot", a.cfg.SlotID, "server", nc.ConnectedUrlRedacted(), "key", a.key.public)
-	var wg sync.WaitGroup
+	if err := a.subscribe(nc); err != nil {
+		return err
+	}
 	wg.Go(func() { a.announce(ctx, nc) })
 	wg.Go(func() { a.refreshKeys(ctx, nc) })
-	wg.Wait()
+	wg.Go(func() { a.configure(ctx, nc) })
+	<-ctx.Done()
 	return nil
 }
 
@@ -162,16 +189,19 @@ func (a *Agent) announce(ctx context.Context, nc *nats.Conn) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-a.changed: // the game's state changed: announce it now
 		}
 	}
 }
 
 func (a *Agent) announcement() *natsapi.Announce {
 	m := &natsapi.Announce{SlotId: a.cfg.SlotID, AgentVersion: a.cfg.Version, NodeIp: a.cfg.NodeIP,
-		Game: &natsapi.Game{}, SentAt: timestamppb.Now()}
+		Game: a.slot.State(), SentAt: timestamppb.Now()}
 	for i, public := range a.cfg.PublicPorts {
 		m.Ports = append(m.Ports, &natsapi.Port{PublicPort: uint32(public), ContainerPort: uint32(a.cfg.GamePorts[i])}) //nolint:gosec // ports are checked to be 1-65535
-		m.FreePorts = append(m.FreePorts, uint32(public))                                                               //nolint:gosec // as above; every port is free until the agent hands out matches (T04)
+	}
+	for _, p := range a.slot.FreePorts() {
+		m.FreePorts = append(m.FreePorts, uint32(p)) //nolint:gosec // as above
 	}
 	return m
 }
