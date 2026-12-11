@@ -17,16 +17,14 @@ namespace FluxArena.Contract.Agent.Models
         public IDictionary<string, object> AdditionalData { get; set; }
         /// <summary>CPU the process used since the last heartbeat, in cores (1.0 = one core fully busy).</summary>
         public double? Cpu { get; set; }
-        /// <summary>The current match; absent between matches.</summary>
+        /// <summary>Every match the process holds now, each with its players; empty between matches. A process that runs several matches at once lists each of them.</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
 #nullable enable
-        public string? MatchId { get; set; }
+        public List<global::FluxArena.Contract.Agent.Models.MatchLoad>? Matches { get; set; }
 #nullable restore
 #else
-        public string MatchId { get; set; }
+        public List<global::FluxArena.Contract.Agent.Models.MatchLoad> Matches { get; set; }
 #endif
-        /// <summary>Players connected to the process now.</summary>
-        public int? Players { get; set; }
         /// <summary>The mean server tick duration since the last heartbeat, in milliseconds.</summary>
         public double? TickMs { get; set; }
         /// <summary>
@@ -55,8 +53,7 @@ namespace FluxArena.Contract.Agent.Models
             return new Dictionary<string, Action<IParseNode>>
             {
                 { "cpu", n => { Cpu = n.GetDoubleValue(); } },
-                { "matchId", n => { MatchId = n.GetStringValue(); } },
-                { "players", n => { Players = n.GetIntValue(); } },
+                { "matches", n => { Matches = n.GetCollectionOfObjectValues<global::FluxArena.Contract.Agent.Models.MatchLoad>(global::FluxArena.Contract.Agent.Models.MatchLoad.CreateFromDiscriminatorValue)?.AsList(); } },
                 { "tickMs", n => { TickMs = n.GetDoubleValue(); } },
             };
         }
@@ -68,8 +65,7 @@ namespace FluxArena.Contract.Agent.Models
         {
             if(ReferenceEquals(writer, null)) throw new ArgumentNullException(nameof(writer));
             writer.WriteDoubleValue("cpu", Cpu);
-            writer.WriteStringValue("matchId", MatchId);
-            writer.WriteIntValue("players", Players);
+            writer.WriteCollectionOfObjectValues<global::FluxArena.Contract.Agent.Models.MatchLoad>("matches", Matches);
             writer.WriteDoubleValue("tickMs", TickMs);
             writer.WriteAdditionalData(AdditionalData);
         }

@@ -105,9 +105,9 @@ paths:
       tags: [lifecycle]
       summary: Report liveness and load; receive the drain and restart flags (level 1).
       description: |
-        Every `heartbeatMs` from the `hello` reply (5 s by default). Three missed heartbeats (15 s) during a match
-        trip the agent's watchdog. On `restart: true` the game exits with code 0 once its current match ends, and
-        FluxOS restarts the container at once.
+        Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Three
+        missed heartbeats (15 s) while it holds a match trip the agent's watchdog. On `restart: true` the game exits
+        with code 0 once its current matches end, and FluxOS restarts the container at once.
       requestBody:
         description: The game's liveness and load.
         required: true
@@ -456,15 +456,14 @@ components:
     Heartbeat:
       type: object
       description: The game's liveness and load, sent every `heartbeatMs`.
-      required: [players]
+      required: [matches]
       properties:
-        matchId:
-          type: string
-          description: The current match; absent between matches.
-        players:
-          type: integer
-          minimum: 0
-          description: Players connected to the process now.
+        matches:
+          type: array
+          description: >
+            Every match the process holds now, each with its players; empty between matches. A process that runs
+            several matches at once lists each of them.
+          items: { $ref: "#/components/schemas/MatchLoad" }
         tickMs:
           type: number
           minimum: 0
@@ -473,6 +472,16 @@ components:
           type: number
           minimum: 0
           description: CPU the process used since the last heartbeat, in cores (1.0 = one core fully busy).
+    MatchLoad:
+      type: object
+      description: One match a heartbeat reports.
+      required: [matchId, players]
+      properties:
+        matchId: { type: string }
+        players:
+          type: integer
+          minimum: 0
+          description: Players connected to this match now.
     HeartbeatReply:
       type: object
       description: The slot's flags, for games without the control API.

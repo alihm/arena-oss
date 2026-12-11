@@ -50,7 +50,7 @@ func TestCheckSeat(t *testing.T) {
 			Request: agentapi.PlayerJoined{MatchId: id, PlayerId: player}, Verdict: agentapi.JoinVerdict{Ok: ok}}}
 	}
 	beat := func(at time.Duration, players int) mockagent.Timed[agentapi.Heartbeat] {
-		return mockagent.Timed[agentapi.Heartbeat]{At: t0.Add(at), Body: agentapi.Heartbeat{MatchId: &id, Players: players}}
+		return mockagent.Timed[agentapi.Heartbeat]{At: t0.Add(at), Body: testkit.Beat(agentapi.MatchLoad{MatchId: id, Players: players})}
 	}
 	joins := []mockagent.Timed[mockagent.Join]{join(1, "good", true), join(2, "bad", false)}
 	for name, c := range map[string]struct {

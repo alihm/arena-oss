@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/runonflux/arena-oss/contract/agentapi"
+	"github.com/runonflux/arena-oss/contract/testkit"
 	"github.com/runonflux/arena-oss/contract/testkit/mockagent"
 )
 
@@ -48,20 +49,22 @@ func checkSeat(o mockagent.Observations, matchID, refused string) (Status, strin
 			end = e.At
 		}
 	}
-	var last *agentapi.Heartbeat
-	for i, b := range o.Heartbeats {
-		if b.At.Before(refusedAt) || (!end.IsZero() && b.At.After(end)) || b.Body.MatchId == nil || *b.Body.MatchId != matchID {
+	last := -1
+	for _, b := range o.Heartbeats {
+		if b.At.Before(refusedAt) || (!end.IsZero() && b.At.After(end)) {
 			continue
 		}
-		last = &o.Heartbeats[i].Body
+		if n, ok := testkit.Players(b.Body, matchID); ok {
+			last = n
+		}
 	}
-	if last == nil {
+	if last < 0 {
 		return NotRun, "no heartbeat for the match came after the agent refused the seat, so the check could not run"
 	}
-	if last.Players > admitted {
-		return Fail, fmt.Sprintf("after the agent refused %s, the game still counts %d player(s) in the match; the agent admitted %d", refused, last.Players, admitted)
+	if last > admitted {
+		return Fail, fmt.Sprintf("after the agent refused %s, the game still counts %d player(s) in the match; the agent admitted %d", refused, last, admitted)
 	}
-	return Pass, fmt.Sprintf("refused %s; the game counts %d player(s), as admitted", refused, last.Players)
+	return Pass, fmt.Sprintf("refused %s; the game counts %d player(s), as admitted", refused, last)
 }
 
 // unauthenticated is how a control call without the slot secret went: item 2 when nothing serves the endpoint

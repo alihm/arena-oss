@@ -427,10 +427,9 @@ func (g *Game) heartbeats(ctx context.Context, every time.Duration) {
 		case <-t.C:
 		}
 		g.mu.Lock()
-		hb := agentapi.Heartbeat{}
+		hb := testkit.Beat()
 		if g.room != nil {
-			id := g.room.Match.MatchId
-			hb.MatchId, hb.Players = &id, len(g.room.Players)
+			hb = testkit.Beat(agentapi.MatchLoad{MatchId: g.room.Match.MatchId, Players: len(g.room.Players)})
 		}
 		g.mu.Unlock()
 		resp, err := g.agent.HeartbeatWithResponse(ctx, hb)

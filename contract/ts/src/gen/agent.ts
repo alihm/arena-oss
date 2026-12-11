@@ -79,8 +79,9 @@ export interface paths {
         put?: never;
         /**
          * Report liveness and load; receive the drain and restart flags (level 1).
-         * @description Every `heartbeatMs` from the `hello` reply (5 s by default). Three missed heartbeats (15 s) during a match
-         *     trip the agent's watchdog. On `restart: true` the game exits with code 0 once its current match ends, and
+         * @description Every `heartbeatMs` from the `hello` reply (5 s by default), listing every match the process holds. Three
+         *     missed heartbeats (15 s) while it holds a match
+         *     trip the agent's watchdog. On `restart: true` the game exits with code 0 once its current matches end, and
          *     FluxOS restarts the container at once.
          */
         post: operations["heartbeat"];
@@ -368,14 +369,18 @@ export interface components {
         };
         /** @description The game's liveness and load, sent every `heartbeatMs`. */
         Heartbeat: {
-            /** @description The current match; absent between matches. */
-            matchId?: string;
-            /** @description Players connected to the process now. */
-            players: number;
+            /** @description Every match the process holds now, each with its players; empty between matches. A process that runs several matches at once lists each of them. */
+            matches: components["schemas"]["MatchLoad"][];
             /** @description The mean server tick duration since the last heartbeat, in milliseconds. */
             tickMs?: number;
             /** @description CPU the process used since the last heartbeat, in cores (1.0 = one core fully busy). */
             cpu?: number;
+        };
+        /** @description One match a heartbeat reports. */
+        MatchLoad: {
+            matchId: string;
+            /** @description Players connected to this match now. */
+            players: number;
         };
         /** @description The slot's flags, for games without the control API. */
         HeartbeatReply: {

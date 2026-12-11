@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/runonflux/arena-oss/contract/agentapi"
+	"github.com/runonflux/arena-oss/contract/testkit"
 	"github.com/runonflux/arena-oss/contract/testkit/mockagent"
 	"github.com/runonflux/arena-oss/contract/testkit/mockclient"
 	"github.com/runonflux/arena-oss/contract/testkit/mockgame"
@@ -49,8 +50,8 @@ func startJoins(t *testing.T, transport string, matchLength time.Duration, mis m
 func lastPlayers(o mockagent.Observations, matchID string) int {
 	n := -1
 	for _, h := range o.Heartbeats {
-		if h.Body.MatchId != nil && *h.Body.MatchId == matchID {
-			n = h.Body.Players
+		if p, ok := testkit.Players(h.Body, matchID); ok {
+			n = p
 		}
 	}
 	return n

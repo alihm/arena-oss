@@ -208,10 +208,9 @@ func (g *game) heartbeats(ctx context.Context, every time.Duration) {
 		case <-t.C:
 		}
 		g.mu.Lock()
-		hb := agentapi.Heartbeat{Players: len(g.players)}
+		hb := agentapi.Heartbeat{Matches: []agentapi.MatchLoad{}} // the contract requires the list, even empty
 		if g.match != nil {
-			id := g.match.MatchId
-			hb.MatchId = &id
+			hb.Matches = append(hb.Matches, agentapi.MatchLoad{MatchId: g.match.MatchId, Players: len(g.players)})
 		}
 		g.mu.Unlock()
 		resp, err := g.agent.HeartbeatWithResponse(ctx, hb)

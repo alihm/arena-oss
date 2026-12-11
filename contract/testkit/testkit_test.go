@@ -139,9 +139,10 @@ func TestMocksLevel1(t *testing.T) {
 		t.Errorf("joins: %+v", o.Joins)
 	}
 	inMatch := slices.IndexFunc(o.Heartbeats, func(h mockagent.Timed[agentapi.Heartbeat]) bool {
-		return h.Body.MatchId != nil && *h.Body.MatchId == "m1"
+		_, ok := testkit.Players(h.Body, "m1")
+		return ok
 	})
-	if inMatch < 0 || o.Heartbeats[inMatch].Body.Players != 1 {
+	if n, _ := testkit.Players(o.Heartbeats[max(inMatch, 0)].Body, "m1"); inMatch < 0 || n != 1 {
 		t.Errorf("no heartbeat during m1 with the one admitted player: %+v", o.Heartbeats)
 	}
 	if e := o.Ended[0].Body; e.MatchId != "m1" || e.Reason != "completed" || e.Results == nil {
@@ -368,7 +369,10 @@ func TestMisbehaviours(t *testing.T) {
 		_, _ = p.agent.Allocate(matchOf("m1", "p1", "!p2"))
 		p.waitFor(t, "joins", func(o mockagent.Observations) bool { return len(o.Joins) == 2 })
 		p.waitFor(t, "a heartbeat with both players", func(o mockagent.Observations) bool {
-			return slices.ContainsFunc(o.Heartbeats, func(h mockagent.Timed[agentapi.Heartbeat]) bool { return h.Body.Players == 2 })
+			return slices.ContainsFunc(o.Heartbeats, func(h mockagent.Timed[agentapi.Heartbeat]) bool {
+				n, _ := testkit.Players(h.Body, "m1")
+				return n == 2
+			})
 		})
 	})
 	t.Run("NoReset", func(t *testing.T) {
