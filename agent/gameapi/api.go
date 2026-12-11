@@ -52,6 +52,7 @@ func (h *server) Hello(_ context.Context, req agentapi.HelloRequestObject) (agen
 	lost := s.held()
 	s.helloed, s.level0, s.level, s.gameReady, s.awaitExit = true, false, level, false, false
 	s.restart, s.lastBeat, s.tripped = false, time.Time{}, false
+	heartbeat := s.tun.heartbeat
 	s.mu.Unlock()
 	for _, id := range lost {
 		s.end(id, "game_restarted", 0, nil, "")
@@ -61,7 +62,7 @@ func (h *server) Hello(_ context.Context, req agentapi.HelloRequestObject) (agen
 	s.cfg.Changed()
 	sp := secretPath
 	return agentapi.Hello200JSONResponse{SlotId: s.cfg.SlotID, Contract: testkit.Contract, Level: level,
-		Accepted: accepted, HeartbeatMs: int(s.cfg.HeartbeatEvery / time.Millisecond), SecretPath: &sp}, nil
+		Accepted: accepted, HeartbeatMs: int(heartbeat / time.Millisecond), SecretPath: &sp}, nil
 }
 
 // held lists the matches the slot holds. s.mu is held.
@@ -188,14 +189,29 @@ func (h *server) MatchEnded(_ context.Context, req agentapi.MatchEndedRequestObj
 	return agentapi.MatchEnded200JSONResponse{Next: next}, nil
 }
 
-// PostLogs accepts the game's log lines; forwarding them to slot.<id>.logs is arena plan P1.2 T05's.
+// PostLogs forwards the SDK's log lines to slot.<id>.logs, within the per-match cap (arena plan P1.2 T05). Each
+// line is checked before any is kept; a line's fields follow its message as JSON.
 func (h *server) PostLogs(_ context.Context, req agentapi.PostLogsRequestObject) (agentapi.PostLogsResponseObject, error) {
 	sc := bufio.NewScanner(req.Body)
+	var lines []agentapi.LogLine
 	for sc.Scan() {
 		var l agentapi.LogLine
 		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
 			return agentapi.PostLogsdefaultJSONResponse{Body: errorBody("bad_log_line", err.Error()), StatusCode: http.StatusBadRequest}, nil
 		}
+		lines = append(lines, l)
+	}
+	if err := sc.Err(); err != nil {
+		return agentapi.PostLogsdefaultJSONResponse{Body: errorBody("bad_log_line", err.Error()), StatusCode: http.StatusBadRequest}, nil
+	}
+	for _, l := range lines {
+		text := l.Msg
+		if l.Fields != nil && len(*l.Fields) > 0 {
+			if b, err := json.Marshal(*l.Fields); err == nil {
+				text += " " + string(b)
+			}
+		}
+		h.s.AddLog(l.Ts, SourceSDK, l.Level, text)
 	}
 	return agentapi.PostLogs204Response{}, nil
 }
@@ -239,7 +255,7 @@ func (h *server) PostEvents(_ context.Context, req agentapi.PostEventsRequestObj
 	now := s.cfg.Now()
 	s.mu.Lock()
 	s.events = slices.DeleteFunc(s.events, func(t time.Time) bool { return now.Sub(t) >= time.Second })
-	over := len(s.events)+n > s.cfg.EventsPerSecond
+	over := len(s.events)+n > s.tun.events
 	if !over {
 		for range n {
 			s.events = append(s.events, now)

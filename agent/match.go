@@ -30,7 +30,7 @@ func (a *Agent) newSlot() (*gameapi.Slot, error) {
 	for i, p := range a.cfg.PublicPorts {
 		gc.Ports = append(gc.Ports, gameapi.Port{Public: p, Container: a.cfg.GamePorts[i]})
 	}
-	gc.Keys, gc.Events, gc.Changed = a.Key, a.publishEvent, a.poke
+	gc.Keys, gc.Events, gc.Changed, gc.Logs = a.Key, a.publishEvent, a.poke, a.publishLogs
 	return gameapi.New(gc)
 }
 
@@ -125,6 +125,8 @@ func (a *Agent) control(msg *nats.Msg) {
 			case a.reconfigure <- struct{}{}:
 			default:
 			}
+		case *natsapi.Control_DebugExit_:
+			err = a.debugExit()
 		default:
 			err = errors.New("unknown control command")
 		}
@@ -154,6 +156,9 @@ func (a *Agent) configure(ctx context.Context, nc *nats.Conn) {
 		sc, err := a.fetchConfig(ctx, nc, version)
 		if err == nil {
 			err = a.slot.Apply(sc)
+		}
+		if err == nil {
+			a.applySettings(sc.GetSettings())
 		}
 		wait := a.cfg.RetryWait
 		if err != nil {

@@ -14,8 +14,12 @@ import (
 
 // Run watches the game until ctx ends: it starts level 0 when no hello comes in time, runs a level 0 game through
 // .arena/ and port probes, ends a level 0 match by its ended file or its maximum duration, and trips the watchdog
-// when a game holding a match stops sending heartbeats.
+// when a game holding a match stops sending heartbeats. Beside it, it reads the game's logs and crash dumps
+// (logs.go).
 func (s *Slot) Run(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { s.logs.run(ctx); close(done) }()
+	defer func() { <-done }()
 	t := time.NewTicker(s.cfg.ProbeEvery)
 	defer t.Stop()
 	for {
@@ -129,7 +133,7 @@ func (s *Slot) watchdog(now time.Time) {
 	if s.lastBeat.After(since) {
 		since = s.lastBeat
 	}
-	if s.tripped || now.Sub(since) < s.cfg.Watchdog {
+	if s.tripped || now.Sub(since) < s.tun.watchdog {
 		s.mu.Unlock()
 		return
 	}
@@ -138,13 +142,14 @@ func (s *Slot) watchdog(now time.Time) {
 	s.mu.Unlock()
 	silent := now.Sub(since)
 	s.cfg.Log.Warn("watchdog: the game holds a match and sends no heartbeats", "silent", silent)
+	// The restart is asked for first, so the slot is not announced Ready between the match's end and it.
+	if err := s.RequestRestart(true); err != nil {
+		s.cfg.Log.Error("gameapi: restart file", "err", err)
+	}
 	for _, id := range lost {
 		s.emit(id, &natsapi.MatchEvent{Event: &natsapi.MatchEvent_Watchdog_{Watchdog: &natsapi.MatchEvent_Watchdog{
 			SilentS: uint32(silent / time.Second)}}})
 		s.end(id, "watchdog", 0, nil, string(agentapi.Restart))
-	}
-	if err := s.RequestRestart(true); err != nil {
-		s.cfg.Log.Error("gameapi: restart file", "err", err)
 	}
 }
 

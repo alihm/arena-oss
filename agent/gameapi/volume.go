@@ -127,16 +127,9 @@ func (s *Slot) exists(name string) bool {
 	return err == nil
 }
 
-// read reads a regular file of .arena/, at most maxEnded bytes of it.
+// read reads a regular file of .arena/, at most maxEnded bytes of it, never through a link (openRegular).
 func (s *Slot) read(name string) ([]byte, error) {
-	fi, err := s.root.Lstat(arena(name))
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, errors.New("gameapi: not a regular file: " + arena(name))
-	}
-	f, err := s.root.Open(arena(name))
+	f, _, err := s.openRegular(arena(name))
 	if err != nil {
 		return nil, err
 	}

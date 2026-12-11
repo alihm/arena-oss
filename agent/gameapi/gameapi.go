@@ -27,8 +27,8 @@ import (
 // Port is one match port: players reach Container at Public.
 type Port struct{ Public, Container int }
 
-// Config configures a Slot. Zero times take the defaults named on each field; they are the defaults of settings
-// that arrive over NATS (arena plan P1.2 D5, T05).
+// Config configures a Slot. Zero values take the defaults named on each field; the tunable ones are the defaults of
+// settings that fleet sends in the slot config and Apply puts in force (arena plan P1.2 D5, D27).
 type Config struct {
 	SlotID string
 	// DataDir is the game's volume as the agent sees it (/game in a slot); .arena/ is made there.
@@ -53,13 +53,26 @@ type Config struct {
 	ProbeEvery, ProbeTimeout time.Duration
 	// EventsPerSecond caps POST /v1/events (default 100).
 	EventsPerSecond int
+	// LogDir and DumpDir are GAME_LOG_DIR and GAME_DUMP_DIR, relative to the volume (default logs and crash).
+	LogDir, DumpDir string
+	// LogBytesPerMinute caps the log bytes sent per minute per match (default 1 MiB), LogLineBytes a line (8 KiB),
+	// LogMaxFiles the files followed (32); LogFlush is how often the logs are read and sent (1 s).
+	LogBytesPerMinute, LogLineBytes, LogMaxFiles int
+	LogFlush                                     time.Duration
+	// DumpScan is how often crash dumps are looked for (10 s); DumpHashMax the largest hashed (256 MiB).
+	DumpScan    time.Duration
+	DumpHashMax int64
+	// ExpiryMargin is the time a match may need beyond the build's maximum before the term ends (15 min).
+	ExpiryMargin time.Duration
 	// Keys returns the join-token key named kid, asking allocator again for one it does not have.
 	Keys func(ctx context.Context, kid string) (json.RawMessage, bool)
 	// Events receives every match event; Changed is called whenever what the agent announces changes.
 	Events  func(*natsapi.MatchEvent)
 	Changed func()
-	Now     func() time.Time
-	Log     *slog.Logger
+	// Logs receives each batch of log lines and crash dumps, for slot.<id>.logs.
+	Logs func(*natsapi.LogBatch)
+	Now  func() time.Time
+	Log  *slog.Logger
 }
 
 func (c *Config) defaults() {
@@ -75,8 +88,29 @@ func (c *Config) defaults() {
 	def(&c.MaxWait, 30*time.Second)
 	def(&c.ProbeEvery, time.Second)
 	def(&c.ProbeTimeout, 300*time.Millisecond)
-	if c.EventsPerSecond == 0 {
-		c.EventsPerSecond = 100
+	def(&c.LogFlush, time.Second)
+	def(&c.DumpScan, 10*time.Second)
+	def(&c.ExpiryMargin, 15*time.Minute)
+	num := func(n *int, v int) {
+		if *n == 0 {
+			*n = v
+		}
+	}
+	num(&c.EventsPerSecond, 100)
+	num(&c.LogBytesPerMinute, 1<<20)
+	num(&c.LogLineBytes, 8<<10)
+	num(&c.LogMaxFiles, 32)
+	if c.DumpHashMax == 0 {
+		c.DumpHashMax = 256 << 20
+	}
+	if c.LogDir == "" {
+		c.LogDir = "logs"
+	}
+	if c.DumpDir == "" {
+		c.DumpDir = "crash"
+	}
+	if c.Logs == nil {
+		c.Logs = func(*natsapi.LogBatch) {}
 	}
 	if c.Keys == nil {
 		c.Keys = func(context.Context, string) (json.RawMessage, bool) { return nil, false }
@@ -103,6 +137,10 @@ const (
 	NoConfig   = "no_config"
 	Duplicate  = "duplicate"
 	BadRequest = "bad_request"
+	// TermEnding: the match could outlast the slot's term; Cancelling: fleet marked the slot for cancellation
+	// (Architecture › The agent, step 11).
+	TermEnding = "term_ending"
+	Cancelling = "cancelling"
 )
 
 // match is a match the slot holds, from allocation to its end.
@@ -120,7 +158,10 @@ type Slot struct {
 	started time.Time
 	root    *os.Root // the game's volume; see volume.go
 
+	logs *logs // the game's logs and crash dumps; see logs.go
+
 	mu        sync.Mutex
+	tun       tunables            // the settings in force
 	sc        *natsapi.SlotConfig // nil until fleet sent it
 	uid, gid  int                 // the game's user, who owns .arena/
 	helloed   bool                // a game process said hello
@@ -152,7 +193,9 @@ func New(cfg Config) (*Slot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Slot{cfg: cfg, started: cfg.Now(), root: root, matches: map[string]*match{}, offered: make(chan struct{})}
+	s := &Slot{cfg: cfg, started: cfg.Now(), root: root, matches: map[string]*match{}, offered: make(chan struct{}),
+		tun: cfg.tunables()}
+	s.logs = newLogs(s)
 	s.handler = agentapi.HandlerFromMuxWithBaseURL(agentapi.NewStrictHandler(&server{s: s}, nil), http.NewServeMux(), "/v1")
 	return s, nil
 }
@@ -173,14 +216,16 @@ func (s *Slot) Close() error { return s.root.Close() }
 // Handler serves the agent API under /v1, as at AGENT_URL.
 func (s *Slot) Handler() http.Handler { return s.handler }
 
-// Apply sets the slot's config from fleet (arena plan P1.2 D23): it gives .arena/ to the game's user, and lets the
-// slot take matches.
+// Apply sets the slot's config from fleet (arena plan P1.2 D23): it gives .arena/ to the game's user, puts the
+// agent's settings in force at once (D27; a new heartbeat interval reaches a game at its next hello, which is the
+// only time the contract tells it), and lets the slot take matches.
 func (s *Slot) Apply(sc *natsapi.SlotConfig) error {
 	if err := s.prepareVolume(int(sc.GetGameUid()), int(sc.GetGameGid())); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.sc = sc
+	s.tun = s.cfg.tunables().with(sc.GetSettings())
 	s.mu.Unlock()
 	s.cfg.Changed()
 	return nil
@@ -201,6 +246,8 @@ func (s *Slot) Allocate(m *natsapi.Match) (agentapi.MatchContext, string) {
 		return ctx, NoConfig
 	case s.drain:
 		return ctx, Draining
+	case s.termGuard(ctx.MaxDurationS) != "":
+		return ctx, s.termGuard(ctx.MaxDurationS)
 	case s.restart || !s.gameReady || (s.level0 && len(s.matches) > 0): // a level 0 game reads one match.json
 		return ctx, NotReady
 	case s.matches[ctx.MatchId] != nil:
@@ -220,7 +267,7 @@ func (s *Slot) Allocate(m *natsapi.Match) (agentapi.MatchContext, string) {
 		return ctx, NotReady
 	}
 	id := ctx.MatchId
-	s.matches[id] = &match{ctx: ctx, timer: time.AfterFunc(s.cfg.ConfirmWithin, func() { s.unconfirmed(id) })}
+	s.matches[id] = &match{ctx: ctx, timer: time.AfterFunc(s.tun.confirm, func() { s.unconfirmed(id) })}
 	s.pending = append(s.pending, ctx)
 	close(s.offered)
 	s.offered = make(chan struct{})
@@ -323,8 +370,9 @@ func (s *Slot) unconfirmed(matchID string) {
 		return
 	}
 	s.forget(matchID)
+	within := s.tun.confirm
 	s.mu.Unlock()
-	s.cfg.Log.Warn("the game did not confirm a match", "match", matchID, "within", s.cfg.ConfirmWithin)
+	s.cfg.Log.Warn("the game did not confirm a match", "match", matchID, "within", within)
 	s.emit(matchID, &natsapi.MatchEvent{Event: &natsapi.MatchEvent_Failed_{Failed: &natsapi.MatchEvent_Failed{Reason: "not_confirmed"}}})
 	s.cfg.Changed()
 }
@@ -386,8 +434,29 @@ func (s *Slot) State() *natsapi.Game {
 	}
 	slices.SortFunc(g.Matches, func(a, b *natsapi.RunningMatch) int { return int(a.PublicPort) - int(b.PublicPort) })
 	free := len(busy) < len(s.cfg.Ports) && (!s.level0 || len(s.matches) == 0)
-	g.Ready = s.sc != nil && s.gameReady && !s.drain && !s.restart && free
+	g.Ready = s.sc != nil && s.gameReady && !s.drain && !s.restart && free && s.termGuard(0) == ""
 	return g
+}
+
+// termGuard says why the slot takes no match of maxDurationS seconds now, or "": fleet marked it for
+// cancellation, or the match could outlast its term, which only a confirmed extension allows (Architecture › The
+// agent, step 11). The match may take the build's maximum match length, or its own maximum when the build sets
+// none, plus the expiry margin. s.mu is held.
+func (s *Slot) termGuard(maxDurationS int) string {
+	switch {
+	case s.sc.GetCancelling():
+		return Cancelling
+	case s.sc.GetTermEnd() == nil || s.sc.GetExtensionConfirmed():
+		return ""
+	}
+	length := time.Duration(s.sc.GetMaxMatchS()) * time.Second
+	if length == 0 {
+		length = time.Duration(maxDurationS) * time.Second
+	}
+	if s.cfg.Now().Add(length + s.tun.expiryMargin).After(s.sc.GetTermEnd().AsTime()) {
+		return TermEnding
+	}
+	return ""
 }
 
 // FreePorts are the public ports no match holds.

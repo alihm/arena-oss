@@ -42,7 +42,7 @@ func testConfig(t *testing.T, url string) Config {
 	return Config{SlotID: "s1", BootstrapToken: "token", NATSURLs: []string{url}, NodeIP: "203.0.113.10",
 		GamePorts: []int{7001, 7002}, PublicPorts: []int{23411, 23412}, StateDir: t.TempDir(), Version: "test",
 		AnnounceEvery: 50 * time.Millisecond, JWKSRefresh: time.Hour, RequestTimeout: time.Second, RetryWait: 100 * time.Millisecond,
-		GameDir: t.TempDir(), APIAddr: "127.0.0.1:0", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		GameDir: t.TempDir(), APIAddr: "127.0.0.1:0", BeaconAddr: "127.0.0.1:0", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 func run(t *testing.T, cfg Config) *Agent {
@@ -58,16 +58,30 @@ func run(t *testing.T, cfg Config) *Agent {
 	return a
 }
 
-func TestFromEnv(t *testing.T) {
-	env := map[string]string{"SLOT_ID": "s1", "BOOTSTRAP_TOKEN": "t", "NATS_URLS": "tls://a:4222, tls://b:4222",
+func env0() map[string]string {
+	return map[string]string{"SLOT_ID": "s1", "BOOTSTRAP_TOKEN": "t", "NATS_URLS": "tls://a:4222, tls://b:4222",
 		"FLUX_NODE_HOST_IP": "203.0.113.10", "GAME_PORTS": "7001,7002,7003,7004,7005", "PUBLIC_PORTS": "23411-23415"}
+}
+
+func TestFromEnv(t *testing.T) {
+	env := env0()
 	c, err := FromEnv(func(k string) string { return env[k] })
 	if err != nil || c.StateDir != "/agent" || !slices.Equal(c.NATSURLs, []string{"tls://a:4222", "tls://b:4222"}) ||
-		!slices.Equal(c.PublicPorts, []int{23411, 23412, 23413, 23414, 23415}) || len(c.GamePorts) != 5 {
+		!slices.Equal(c.PublicPorts, []int{23411, 23412, 23413, 23414, 23415}) || len(c.GamePorts) != 5 ||
+		c.Game.LogDir != "logs" || c.Game.DumpDir != "crash" {
 		t.Errorf("%+v %v", c, err)
 	}
+	for env, want := range map[[2]string][2]string{
+		{"/data/logs", "/game/crash"}: {"logs", "crash"}, {"/game/x/../y", "/data"}: {"y", "."}, {"rel/logs", ""}: {"rel/logs", "crash"},
+	} {
+		e := maps(maps(env0(), "GAME_LOG_DIR", env[0]), "GAME_DUMP_DIR", env[1])
+		c, err := FromEnv(func(k string) string { return e[k] })
+		if err != nil || c.Game.LogDir != want[0] || c.Game.DumpDir != want[1] {
+			t.Errorf("%v: %q %q (%v), want %v", env, c.Game.LogDir, c.Game.DumpDir, err, want)
+		}
+	}
 	for k, v := range map[string]string{"SLOT_ID": "a.b", "NATS_URLS": "", "FLUX_NODE_HOST_IP": "node", "PUBLIC_PORTS": "23411-23414",
-		"GAME_PORTS": "70000"} {
+		"GAME_PORTS": "70000", "GAME_LOG_DIR": "/etc", "GAME_DUMP_DIR": "/data/../etc"} {
 		bad := maps(env, k, v)
 		if _, err := FromEnv(func(k string) string { return bad[k] }); err == nil {
 			t.Errorf("%s=%q accepted", k, v)

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/runonflux/arena-oss/agent/beacon"
 	"github.com/runonflux/arena-oss/agent/gameapi"
 	"github.com/runonflux/arena-oss/agent/natsapi"
 )
@@ -45,6 +47,10 @@ type Agent struct {
 	slot        *gameapi.Slot
 	changed     chan struct{} // announce now
 	reconfigure chan struct{} // ask for the slot config again
+	base        *slog.Logger  // cfg.Log before the tee (extras.go)
+	tun         tunables      // the agent's settings in force; mu guards it
+	stop        context.CancelCauseFunc
+	beacon      *beacon.Beacon
 
 	mu      sync.Mutex
 	nc      *nats.Conn
@@ -64,7 +70,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, err
 	}
 	a := &Agent{cfg: cfg, key: key, keys: map[string]json.RawMessage{}, changed: make(chan struct{}, 1),
-		reconfigure: make(chan struct{}, 1)}
+		reconfigure: make(chan struct{}, 1), base: cfg.Log, tun: cfg.tunables()}
+	a.cfg.Log = slog.New(&tee{next: cfg.Log.Handler(), a: a})
 	if a.slot, err = a.newSlot(); err != nil {
 		return nil, err
 	}
@@ -74,16 +81,22 @@ func New(cfg Config) (*Agent, error) {
 // PublicKey is the agent's identity as agentgw records it.
 func (a *Agent) PublicKey() string { return a.key.public }
 
-// Run serves the game, connects, announces, keeps the join-token keys and the slot config, and takes matches and
-// control commands until ctx ends. The game is served from the start: it may say hello before the agent reaches
-// NATS.
+// Run serves the game and the beacon, connects, announces, keeps the join-token keys and the slot config, takes
+// matches and control commands, and sends the slot's logs and the node's CPU steal until ctx ends, or until it
+// accepts debug.exit. The game is served from the start: it may say hello before the agent reaches NATS.
 func (a *Agent) Run(ctx context.Context) error {
 	defer func() { _ = a.slot.Close() }()
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	ctx, cancel := context.WithCancel(ctx) // stops the server and goroutines below whichever way Run returns
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx) // stops the server and goroutines below whichever way Run returns
+	defer cancel(nil)
+	a.mu.Lock()
+	a.stop = cancel
+	a.mu.Unlock()
 	if err := a.serveAPI(ctx); err != nil {
+		return err
+	}
+	if err := a.serveBeacon(ctx); err != nil {
 		return err
 	}
 	wg.Go(func() { _ = a.slot.Run(ctx) })
@@ -102,7 +115,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	wg.Go(func() { a.announce(ctx, nc) })
 	wg.Go(func() { a.refreshKeys(ctx, nc) })
 	wg.Go(func() { a.configure(ctx, nc) })
+	wg.Go(func() { a.reportSteal(ctx, nc) })
 	<-ctx.Done()
+	if errors.Is(context.Cause(ctx), errDebugExit) {
+		a.base.Info("agent stopped by debug.exit")
+	}
 	return nil
 }
 
@@ -175,9 +192,14 @@ func (a *Agent) AdmittedOnKey() bool {
 // announce publishes the slot's announce now and every AnnounceEvery.
 func (a *Agent) announce(ctx context.Context, nc *nats.Conn) {
 	subject := fmt.Sprintf(announceSubject, a.cfg.SlotID)
-	t := time.NewTicker(a.cfg.AnnounceEvery)
+	every := a.settings().announce
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
+		if now := a.settings().announce; now != every { // a new setting
+			every = now
+			t.Reset(every)
+		}
 		b, err := proto.Marshal(a.announcement())
 		if err == nil {
 			err = nc.Publish(subject, b)
@@ -214,7 +236,7 @@ type jwks struct {
 // refreshKeys asks for the join-token keys now and every JWKSRefresh; until it has them, every RetryWait.
 func (a *Agent) refreshKeys(ctx context.Context, nc *nats.Conn) {
 	for {
-		wait := a.cfg.JWKSRefresh
+		wait := a.settings().jwksRefresh
 		if err := a.fetchKeys(ctx, nc); err != nil {
 			a.cfg.Log.Warn("join-token keys", "err", err)
 			wait = a.cfg.RetryWait

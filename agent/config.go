@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -44,9 +45,17 @@ type Config struct {
 	APIListener net.Listener
 	// WrapAPI, when set, wraps the agent API's handler (tests record the game's calls with it).
 	WrapAPI func(http.Handler) http.Handler
-	// Game holds the game side's times (heartbeat, watchdog, confirmation, hello, probes); its other fields are the
-	// agent's own.
+	// Game holds the game side's times and caps (heartbeat, watchdog, confirmation, hello, probes, logs, dumps,
+	// expiry margin) and its log and dump folders, relative to the game's volume (GAME_LOG_DIR and GAME_DUMP_DIR,
+	// default logs and crash); its other fields are the agent's own.
 	Game gameapi.Config
+	// BeaconAddr is where the beacon listens (default :7080; Architecture › Ports); "off" runs none.
+	BeaconAddr string
+	// BeaconRate and BeaconBurst limit the beacon's echoes per source (default 20 per second, burst 40).
+	BeaconRate, BeaconBurst int
+	// StealEvery is how often the node's CPU steal is reported (default 60 s), read from ProcStat (/proc/stat).
+	StealEvery time.Duration
+	ProcStat   string
 
 	// AnnounceEvery is the announce interval (default 5 s).
 	AnnounceEvery time.Duration
@@ -82,7 +91,35 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.PublicPorts, err = ParsePorts(getenv("PUBLIC_PORTS")); err != nil {
 		return c, fmt.Errorf("PUBLIC_PORTS: %w", err)
 	}
+	if c.Game.LogDir, err = VolumePath(getenv("GAME_LOG_DIR"), "logs"); err != nil {
+		return c, fmt.Errorf("GAME_LOG_DIR: %w", err)
+	}
+	if c.Game.DumpDir, err = VolumePath(getenv("GAME_DUMP_DIR"), "crash"); err != nil {
+		return c, fmt.Errorf("GAME_DUMP_DIR: %w", err)
+	}
 	return c, c.check()
+}
+
+// VolumePath turns a folder of the game's volume, as the game sees it (/data/logs) or as the agent does
+// (/game/logs), into a path relative to the volume; empty gives def.
+func VolumePath(p, def string) (string, error) {
+	if p == "" {
+		return def, nil
+	}
+	rel := p
+	for _, mount := range []string{"/data", "/game"} {
+		if p == mount {
+			return ".", nil
+		}
+		if r, ok := strings.CutPrefix(p, mount+"/"); ok {
+			rel = r
+		}
+	}
+	rel = path.Clean(rel)
+	if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("%q is not in the game's volume (/data)", p)
+	}
+	return rel, nil
 }
 
 // ParsePorts reads a port list: "7001,7002", a range "23411-23415", or both mixed.
@@ -164,6 +201,21 @@ func (c *Config) defaults() {
 	}
 	if c.APIAddr == "" {
 		c.APIAddr = ":7070"
+	}
+	if c.BeaconAddr == "" {
+		c.BeaconAddr = ":7080"
+	}
+	if c.BeaconRate == 0 {
+		c.BeaconRate = 20
+	}
+	if c.BeaconBurst == 0 {
+		c.BeaconBurst = 40
+	}
+	if c.StealEvery == 0 {
+		c.StealEvery = time.Minute
+	}
+	if c.ProcStat == "" {
+		c.ProcStat = "/proc/stat"
 	}
 	if c.Log == nil {
 		c.Log = slog.Default()

@@ -13,6 +13,7 @@ package natsapi
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
@@ -720,7 +721,8 @@ func (x *AllocateRequest) GetMatch() *Match {
 type AllocateReply struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Accepted bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
-	// Why the agent refused: "not_ready", "draining", "port_busy", "no_config", "duplicate" or "bad_request".
+	// Why the agent refused: "not_ready", "draining", "port_busy", "no_config", "duplicate", "bad_request",
+	// "term_ending" (the match could outlast the slot's term) or "cancelling" (plan P1.2 D21, T05).
 	Reason        string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -921,6 +923,7 @@ type Control struct {
 	//	*Control_Drain
 	//	*Control_Restart_
 	//	*Control_ConfigChanged_
+	//	*Control_DebugExit_
 	Command       isControl_Command `protobuf_oneof:"command"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -990,6 +993,15 @@ func (x *Control) GetConfigChanged() *Control_ConfigChanged {
 	return nil
 }
 
+func (x *Control) GetDebugExit() *Control_DebugExit {
+	if x != nil {
+		if x, ok := x.Command.(*Control_DebugExit_); ok {
+			return x.DebugExit
+		}
+	}
+	return nil
+}
+
 type isControl_Command interface {
 	isControl_Command()
 }
@@ -1009,11 +1021,19 @@ type Control_ConfigChanged_ struct {
 	ConfigChanged *Control_ConfigChanged `protobuf:"bytes,3,opt,name=config_changed,json=configChanged,proto3,oneof"`
 }
 
+type Control_DebugExit_ struct {
+	// Exit with code 0, so FluxOS restarts the agent: accepted only while AgentSettings.debug_commands is on
+	// (staging; plan P1.2 D4, D28).
+	DebugExit *Control_DebugExit `protobuf:"bytes,4,opt,name=debug_exit,json=debugExit,proto3,oneof"`
+}
+
 func (*Control_Drain) isControl_Command() {}
 
 func (*Control_Restart_) isControl_Command() {}
 
 func (*Control_ConfigChanged_) isControl_Command() {}
+
+func (*Control_DebugExit_) isControl_Command() {}
 
 // ControlReply is the agent's answer: empty, or why it could not.
 type ControlReply struct {
@@ -1119,7 +1139,16 @@ type SlotConfig struct {
 	GameUid uint32 `protobuf:"varint,3,opt,name=game_uid,json=gameUid,proto3" json:"game_uid,omitempty"`
 	GameGid uint32 `protobuf:"varint,4,opt,name=game_gid,json=gameGid,proto3" json:"game_gid,omitempty"`
 	// How a level 0 game says it is ready (Architecture › Build settings, Readiness).
-	Readiness     SlotConfig_Readiness `protobuf:"varint,5,opt,name=readiness,proto3,enum=agent.v1.SlotConfig_Readiness" json:"readiness,omitempty"`
+	Readiness SlotConfig_Readiness `protobuf:"varint,5,opt,name=readiness,proto3,enum=agent.v1.SlotConfig_Readiness" json:"readiness,omitempty"`
+	// The agent's settings (plan P1.2 D5, D27); a field left unset keeps the agent's default.
+	Settings *AgentSettings `protobuf:"bytes,6,opt,name=settings,proto3" json:"settings,omitempty"`
+	// The slot's term (Architecture › The agent, step 11): when it ends, whether fleet has confirmed an extension,
+	// and whether fleet marked the slot for cancellation. Without term_end the agent applies no expiry guard.
+	TermEnd            *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=term_end,json=termEnd,proto3" json:"term_end,omitempty"`
+	ExtensionConfirmed bool                   `protobuf:"varint,8,opt,name=extension_confirmed,json=extensionConfirmed,proto3" json:"extension_confirmed,omitempty"`
+	Cancelling         bool                   `protobuf:"varint,9,opt,name=cancelling,proto3" json:"cancelling,omitempty"`
+	// The build's maximum match length in seconds (Architecture › Build settings; 0: each match's max_duration_s).
+	MaxMatchS     uint32 `protobuf:"varint,10,opt,name=max_match_s,json=maxMatchS,proto3" json:"max_match_s,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1189,6 +1218,479 @@ func (x *SlotConfig) GetReadiness() SlotConfig_Readiness {
 	return SlotConfig_READINESS_UNSPECIFIED
 }
 
+func (x *SlotConfig) GetSettings() *AgentSettings {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
+func (x *SlotConfig) GetTermEnd() *timestamppb.Timestamp {
+	if x != nil {
+		return x.TermEnd
+	}
+	return nil
+}
+
+func (x *SlotConfig) GetExtensionConfirmed() bool {
+	if x != nil {
+		return x.ExtensionConfirmed
+	}
+	return false
+}
+
+func (x *SlotConfig) GetCancelling() bool {
+	if x != nil {
+		return x.Cancelling
+	}
+	return false
+}
+
+func (x *SlotConfig) GetMaxMatchS() uint32 {
+	if x != nil {
+		return x.MaxMatchS
+	}
+	return 0
+}
+
+// AgentSettings are the agent's tunables (plan P1.2 D5, D27), declared in arena and sent by fleet in the slot
+// config; the agent applies a change at once, after Control.config_changed. Every field is optional: unset keeps
+// the agent's default, named on each field.
+type AgentSettings struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// How often the agent announces (5 s).
+	Announce *durationpb.Duration `protobuf:"bytes,1,opt,name=announce,proto3" json:"announce,omitempty"`
+	// The heartbeat interval a game is told at its next hello (5 s).
+	Heartbeat *durationpb.Duration `protobuf:"bytes,2,opt,name=heartbeat,proto3" json:"heartbeat,omitempty"`
+	// How long a game holding a match may go without a heartbeat (15 s).
+	Watchdog *durationpb.Duration `protobuf:"bytes,3,opt,name=watchdog,proto3" json:"watchdog,omitempty"`
+	// How long a game has to confirm a match (30 s).
+	Confirm *durationpb.Duration `protobuf:"bytes,4,opt,name=confirm,proto3" json:"confirm,omitempty"`
+	// How often the join-token keys are fetched again (10 min).
+	JwksRefresh *durationpb.Duration `protobuf:"bytes,5,opt,name=jwks_refresh,json=jwksRefresh,proto3" json:"jwks_refresh,omitempty"`
+	// POST /v1/events per second (100).
+	EventsPerSecond *uint32 `protobuf:"varint,6,opt,name=events_per_second,json=eventsPerSecond,proto3,oneof" json:"events_per_second,omitempty"`
+	// Log bytes per minute per match, the rest counted as dropped (1 MiB; Architecture › The agent, step 9).
+	LogBytesPerMinute *uint32 `protobuf:"varint,7,opt,name=log_bytes_per_minute,json=logBytesPerMinute,proto3,oneof" json:"log_bytes_per_minute,omitempty"`
+	// The longest log line; longer ones are cut (8 KiB).
+	LogLineBytes *uint32 `protobuf:"varint,8,opt,name=log_line_bytes,json=logLineBytes,proto3,oneof" json:"log_line_bytes,omitempty"`
+	// How often the agent reads the game's log files and sends what it has (1 s).
+	LogFlush *durationpb.Duration `protobuf:"bytes,9,opt,name=log_flush,json=logFlush,proto3" json:"log_flush,omitempty"`
+	// The most log files the agent follows (32).
+	LogMaxFiles *uint32 `protobuf:"varint,10,opt,name=log_max_files,json=logMaxFiles,proto3,oneof" json:"log_max_files,omitempty"`
+	// How often the agent looks for crash dumps (10 s), and the largest it hashes (256 MiB).
+	DumpScan         *durationpb.Duration `protobuf:"bytes,11,opt,name=dump_scan,json=dumpScan,proto3" json:"dump_scan,omitempty"`
+	DumpHashMaxBytes *uint64              `protobuf:"varint,12,opt,name=dump_hash_max_bytes,json=dumpHashMaxBytes,proto3,oneof" json:"dump_hash_max_bytes,omitempty"`
+	// Beacon echoes per second per source, and the burst allowed (20 and 40).
+	BeaconRate  *uint32 `protobuf:"varint,13,opt,name=beacon_rate,json=beaconRate,proto3,oneof" json:"beacon_rate,omitempty"`
+	BeaconBurst *uint32 `protobuf:"varint,14,opt,name=beacon_burst,json=beaconBurst,proto3,oneof" json:"beacon_burst,omitempty"`
+	// The time a match may need beyond the build's maximum before the term ends (15 min).
+	ExpiryMargin *durationpb.Duration `protobuf:"bytes,15,opt,name=expiry_margin,json=expiryMargin,proto3" json:"expiry_margin,omitempty"`
+	// How often the agent reports the node's CPU steal (60 s).
+	StealEvery *durationpb.Duration `protobuf:"bytes,16,opt,name=steal_every,json=stealEvery,proto3" json:"steal_every,omitempty"`
+	// Accept Control.debug_exit (false; on only in staging's settings, plan P1.2 D4, D28).
+	DebugCommands *bool `protobuf:"varint,17,opt,name=debug_commands,json=debugCommands,proto3,oneof" json:"debug_commands,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentSettings) Reset() {
+	*x = AgentSettings{}
+	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentSettings) ProtoMessage() {}
+
+func (x *AgentSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentSettings.ProtoReflect.Descriptor instead.
+func (*AgentSettings) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *AgentSettings) GetAnnounce() *durationpb.Duration {
+	if x != nil {
+		return x.Announce
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetHeartbeat() *durationpb.Duration {
+	if x != nil {
+		return x.Heartbeat
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetWatchdog() *durationpb.Duration {
+	if x != nil {
+		return x.Watchdog
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetConfirm() *durationpb.Duration {
+	if x != nil {
+		return x.Confirm
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetJwksRefresh() *durationpb.Duration {
+	if x != nil {
+		return x.JwksRefresh
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetEventsPerSecond() uint32 {
+	if x != nil && x.EventsPerSecond != nil {
+		return *x.EventsPerSecond
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetLogBytesPerMinute() uint32 {
+	if x != nil && x.LogBytesPerMinute != nil {
+		return *x.LogBytesPerMinute
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetLogLineBytes() uint32 {
+	if x != nil && x.LogLineBytes != nil {
+		return *x.LogLineBytes
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetLogFlush() *durationpb.Duration {
+	if x != nil {
+		return x.LogFlush
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetLogMaxFiles() uint32 {
+	if x != nil && x.LogMaxFiles != nil {
+		return *x.LogMaxFiles
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetDumpScan() *durationpb.Duration {
+	if x != nil {
+		return x.DumpScan
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetDumpHashMaxBytes() uint64 {
+	if x != nil && x.DumpHashMaxBytes != nil {
+		return *x.DumpHashMaxBytes
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetBeaconRate() uint32 {
+	if x != nil && x.BeaconRate != nil {
+		return *x.BeaconRate
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetBeaconBurst() uint32 {
+	if x != nil && x.BeaconBurst != nil {
+		return *x.BeaconBurst
+	}
+	return 0
+}
+
+func (x *AgentSettings) GetExpiryMargin() *durationpb.Duration {
+	if x != nil {
+		return x.ExpiryMargin
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetStealEvery() *durationpb.Duration {
+	if x != nil {
+		return x.StealEvery
+	}
+	return nil
+}
+
+func (x *AgentSettings) GetDebugCommands() bool {
+	if x != nil && x.DebugCommands != nil {
+		return *x.DebugCommands
+	}
+	return false
+}
+
+// LogBatch is what an agent publishes on slot.{slotId}.logs: log lines from the game's files, the SDK and the
+// agent itself, and the crash dumps it found (Architecture › The agent, step 9; plan P1.2 T05, D26).
+type LogBatch struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	SlotId string                 `protobuf:"bytes,1,opt,name=slot_id,json=slotId,proto3" json:"slot_id,omitempty"`
+	// The match the lines belong to, when the slot held exactly one; empty otherwise.
+	MatchId string              `protobuf:"bytes,2,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`
+	Lines   []*LogBatch_LogLine `protobuf:"bytes,3,rep,name=lines,proto3" json:"lines,omitempty"`
+	// What the per-minute cap dropped since the last batch.
+	DroppedLines  uint32       `protobuf:"varint,4,opt,name=dropped_lines,json=droppedLines,proto3" json:"dropped_lines,omitempty"`
+	DroppedBytes  uint64       `protobuf:"varint,5,opt,name=dropped_bytes,json=droppedBytes,proto3" json:"dropped_bytes,omitempty"`
+	Dumps         []*CrashDump `protobuf:"bytes,6,rep,name=dumps,proto3" json:"dumps,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogBatch) Reset() {
+	*x = LogBatch{}
+	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogBatch) ProtoMessage() {}
+
+func (x *LogBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogBatch.ProtoReflect.Descriptor instead.
+func (*LogBatch) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *LogBatch) GetSlotId() string {
+	if x != nil {
+		return x.SlotId
+	}
+	return ""
+}
+
+func (x *LogBatch) GetMatchId() string {
+	if x != nil {
+		return x.MatchId
+	}
+	return ""
+}
+
+func (x *LogBatch) GetLines() []*LogBatch_LogLine {
+	if x != nil {
+		return x.Lines
+	}
+	return nil
+}
+
+func (x *LogBatch) GetDroppedLines() uint32 {
+	if x != nil {
+		return x.DroppedLines
+	}
+	return 0
+}
+
+func (x *LogBatch) GetDroppedBytes() uint64 {
+	if x != nil {
+		return x.DroppedBytes
+	}
+	return 0
+}
+
+func (x *LogBatch) GetDumps() []*CrashDump {
+	if x != nil {
+		return x.Dumps
+	}
+	return nil
+}
+
+// CrashDump is a file the game left in GAME_DUMP_DIR. The agent reports it once it stops growing and never
+// uploads it; nodectl fetches it from the volume on request (plan P1.2 D26).
+type CrashDump struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Its path in GAME_DUMP_DIR.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Size uint64 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	// SHA-256, hex; empty when the file is over AgentSettings.dump_hash_max_bytes.
+	Sha256   string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	Modified *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=modified,proto3" json:"modified,omitempty"`
+	// The match the slot held when the agent found it, if exactly one.
+	MatchId       string `protobuf:"bytes,5,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CrashDump) Reset() {
+	*x = CrashDump{}
+	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CrashDump) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CrashDump) ProtoMessage() {}
+
+func (x *CrashDump) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CrashDump.ProtoReflect.Descriptor instead.
+func (*CrashDump) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *CrashDump) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CrashDump) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *CrashDump) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *CrashDump) GetModified() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Modified
+	}
+	return nil
+}
+
+func (x *CrashDump) GetMatchId() string {
+	if x != nil {
+		return x.MatchId
+	}
+	return ""
+}
+
+// NodeSample is what an agent publishes on node.metric.{nodeId} (nodeId: the node's IP with its dots as
+// dashes, as agentgw allows it, plan P1.2 D19): the node's CPU steal, for nodebook (Architecture › The agent, step 2).
+type NodeSample struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	NodeIp string                 `protobuf:"bytes,1,opt,name=node_ip,json=nodeIp,proto3" json:"node_ip,omitempty"`
+	SlotId string                 `protobuf:"bytes,2,opt,name=slot_id,json=slotId,proto3" json:"slot_id,omitempty"`
+	// Steal time as a percentage of all CPU time over the window, from /proc/stat.
+	StealPercent  float64                `protobuf:"fixed64,3,opt,name=steal_percent,json=stealPercent,proto3" json:"steal_percent,omitempty"`
+	Window        *durationpb.Duration   `protobuf:"bytes,4,opt,name=window,proto3" json:"window,omitempty"`
+	At            *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=at,proto3" json:"at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeSample) Reset() {
+	*x = NodeSample{}
+	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeSample) ProtoMessage() {}
+
+func (x *NodeSample) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeSample.ProtoReflect.Descriptor instead.
+func (*NodeSample) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *NodeSample) GetNodeIp() string {
+	if x != nil {
+		return x.NodeIp
+	}
+	return ""
+}
+
+func (x *NodeSample) GetSlotId() string {
+	if x != nil {
+		return x.SlotId
+	}
+	return ""
+}
+
+func (x *NodeSample) GetStealPercent() float64 {
+	if x != nil {
+		return x.StealPercent
+	}
+	return 0
+}
+
+func (x *NodeSample) GetWindow() *durationpb.Duration {
+	if x != nil {
+		return x.Window
+	}
+	return nil
+}
+
+func (x *NodeSample) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
+}
+
 type MatchEvent_Confirmed struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1197,7 +1699,7 @@ type MatchEvent_Confirmed struct {
 
 func (x *MatchEvent_Confirmed) Reset() {
 	*x = MatchEvent_Confirmed{}
-	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1209,7 +1711,7 @@ func (x *MatchEvent_Confirmed) String() string {
 func (*MatchEvent_Confirmed) ProtoMessage() {}
 
 func (x *MatchEvent_Confirmed) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1234,7 +1736,7 @@ type MatchEvent_Failed struct {
 
 func (x *MatchEvent_Failed) Reset() {
 	*x = MatchEvent_Failed{}
-	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1246,7 +1748,7 @@ func (x *MatchEvent_Failed) String() string {
 func (*MatchEvent_Failed) ProtoMessage() {}
 
 func (x *MatchEvent_Failed) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1284,7 +1786,7 @@ type MatchEvent_Ended struct {
 
 func (x *MatchEvent_Ended) Reset() {
 	*x = MatchEvent_Ended{}
-	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1296,7 +1798,7 @@ func (x *MatchEvent_Ended) String() string {
 func (*MatchEvent_Ended) ProtoMessage() {}
 
 func (x *MatchEvent_Ended) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_agent_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1350,7 +1852,7 @@ type MatchEvent_Watchdog struct {
 
 func (x *MatchEvent_Watchdog) Reset() {
 	*x = MatchEvent_Watchdog{}
-	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1362,7 +1864,7 @@ func (x *MatchEvent_Watchdog) String() string {
 func (*MatchEvent_Watchdog) ProtoMessage() {}
 
 func (x *MatchEvent_Watchdog) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1394,7 +1896,7 @@ type Control_Restart struct {
 
 func (x *Control_Restart) Reset() {
 	*x = Control_Restart{}
-	mi := &file_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1406,7 +1908,7 @@ func (x *Control_Restart) String() string {
 func (*Control_Restart) ProtoMessage() {}
 
 func (x *Control_Restart) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1437,7 +1939,7 @@ type Control_ConfigChanged struct {
 
 func (x *Control_ConfigChanged) Reset() {
 	*x = Control_ConfigChanged{}
-	mi := &file_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1449,7 +1951,7 @@ func (x *Control_ConfigChanged) String() string {
 func (*Control_ConfigChanged) ProtoMessage() {}
 
 func (x *Control_ConfigChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1465,11 +1967,117 @@ func (*Control_ConfigChanged) Descriptor() ([]byte, []int) {
 	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9, 1}
 }
 
+type Control_DebugExit struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Control_DebugExit) Reset() {
+	*x = Control_DebugExit{}
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Control_DebugExit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Control_DebugExit) ProtoMessage() {}
+
+func (x *Control_DebugExit) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Control_DebugExit.ProtoReflect.Descriptor instead.
+func (*Control_DebugExit) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{9, 2}
+}
+
+type LogBatch_LogLine struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	At    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=at,proto3" json:"at,omitempty"`
+	// "file:<name>" (GAME_LOG_DIR), "sdk" (POST /v1/logs) or "agent".
+	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	// The SDK's level, or the agent's; empty for file lines.
+	Level         string `protobuf:"bytes,3,opt,name=level,proto3" json:"level,omitempty"`
+	Text          string `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogBatch_LogLine) Reset() {
+	*x = LogBatch_LogLine{}
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogBatch_LogLine) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogBatch_LogLine) ProtoMessage() {}
+
+func (x *LogBatch_LogLine) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_v1_agent_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogBatch_LogLine.ProtoReflect.Descriptor instead.
+func (*LogBatch_LogLine) Descriptor() ([]byte, []int) {
+	return file_agent_v1_agent_proto_rawDescGZIP(), []int{14, 0}
+}
+
+func (x *LogBatch_LogLine) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
+}
+
+func (x *LogBatch_LogLine) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *LogBatch_LogLine) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *LogBatch_LogLine) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
 var File_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14agent/v1/agent.proto\x12\bagent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xff\x01\n" +
+	"\x14agent/v1/agent.proto\x12\bagent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xff\x01\n" +
 	"\bAnnounce\x12\x17\n" +
 	"\aslot_id\x18\x01 \x01(\tR\x06slotId\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x12\x17\n" +
@@ -1546,26 +2154,37 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x04next\x18\x04 \x01(\tR\x04next\x1a%\n" +
 	"\bWatchdog\x12\x19\n" +
 	"\bsilent_s\x18\x01 \x01(\rR\asilentSB\a\n" +
-	"\x05event\"\xdb\x01\n" +
+	"\x05event\"\xa6\x02\n" +
 	"\aControl\x12\x16\n" +
 	"\x05drain\x18\x01 \x01(\bH\x00R\x05drain\x125\n" +
 	"\arestart\x18\x02 \x01(\v2\x19.agent.v1.Control.RestartH\x00R\arestart\x12H\n" +
-	"\x0econfig_changed\x18\x03 \x01(\v2\x1f.agent.v1.Control.ConfigChangedH\x00R\rconfigChanged\x1a\x1b\n" +
+	"\x0econfig_changed\x18\x03 \x01(\v2\x1f.agent.v1.Control.ConfigChangedH\x00R\rconfigChanged\x12<\n" +
+	"\n" +
+	"debug_exit\x18\x04 \x01(\v2\x1b.agent.v1.Control.DebugExitH\x00R\tdebugExit\x1a\x1b\n" +
 	"\aRestart\x12\x10\n" +
 	"\x03now\x18\x01 \x01(\bR\x03now\x1a\x0f\n" +
-	"\rConfigChangedB\t\n" +
+	"\rConfigChanged\x1a\v\n" +
+	"\tDebugExitB\t\n" +
 	"\acommand\"$\n" +
 	"\fControlReply\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\"-\n" +
 	"\x11SlotConfigRequest\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\tR\aversion\"\xec\x02\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion\"\xc9\x04\n" +
 	"\n" +
 	"SlotConfig\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x126\n" +
 	"\arecycle\x18\x02 \x01(\x0e2\x1c.agent.v1.SlotConfig.RecycleR\arecycle\x12\x19\n" +
 	"\bgame_uid\x18\x03 \x01(\rR\agameUid\x12\x19\n" +
 	"\bgame_gid\x18\x04 \x01(\rR\agameGid\x12<\n" +
-	"\treadiness\x18\x05 \x01(\x0e2\x1e.agent.v1.SlotConfig.ReadinessR\treadiness\"G\n" +
+	"\treadiness\x18\x05 \x01(\x0e2\x1e.agent.v1.SlotConfig.ReadinessR\treadiness\x123\n" +
+	"\bsettings\x18\x06 \x01(\v2\x17.agent.v1.AgentSettingsR\bsettings\x125\n" +
+	"\bterm_end\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\atermEnd\x12/\n" +
+	"\x13extension_confirmed\x18\b \x01(\bR\x12extensionConfirmed\x12\x1e\n" +
+	"\n" +
+	"cancelling\x18\t \x01(\bR\n" +
+	"cancelling\x12\x1e\n" +
+	"\vmax_match_s\x18\n" +
+	" \x01(\rR\tmaxMatchS\"G\n" +
 	"\aRecycle\x12\x17\n" +
 	"\x13RECYCLE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rRECYCLE_RESET\x10\x01\x12\x10\n" +
@@ -1573,7 +2192,61 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\tReadiness\x12\x19\n" +
 	"\x15READINESS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fREADINESS_PROBE\x10\x01\x12\x12\n" +
-	"\x0eREADINESS_FILE\x10\x02B\x91\x01\n" +
+	"\x0eREADINESS_FILE\x10\x02\"\x9e\b\n" +
+	"\rAgentSettings\x125\n" +
+	"\bannounce\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\bannounce\x127\n" +
+	"\theartbeat\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\theartbeat\x125\n" +
+	"\bwatchdog\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\bwatchdog\x123\n" +
+	"\aconfirm\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\aconfirm\x12<\n" +
+	"\fjwks_refresh\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\vjwksRefresh\x12/\n" +
+	"\x11events_per_second\x18\x06 \x01(\rH\x00R\x0feventsPerSecond\x88\x01\x01\x124\n" +
+	"\x14log_bytes_per_minute\x18\a \x01(\rH\x01R\x11logBytesPerMinute\x88\x01\x01\x12)\n" +
+	"\x0elog_line_bytes\x18\b \x01(\rH\x02R\flogLineBytes\x88\x01\x01\x126\n" +
+	"\tlog_flush\x18\t \x01(\v2\x19.google.protobuf.DurationR\blogFlush\x12'\n" +
+	"\rlog_max_files\x18\n" +
+	" \x01(\rH\x03R\vlogMaxFiles\x88\x01\x01\x126\n" +
+	"\tdump_scan\x18\v \x01(\v2\x19.google.protobuf.DurationR\bdumpScan\x122\n" +
+	"\x13dump_hash_max_bytes\x18\f \x01(\x04H\x04R\x10dumpHashMaxBytes\x88\x01\x01\x12$\n" +
+	"\vbeacon_rate\x18\r \x01(\rH\x05R\n" +
+	"beaconRate\x88\x01\x01\x12&\n" +
+	"\fbeacon_burst\x18\x0e \x01(\rH\x06R\vbeaconBurst\x88\x01\x01\x12>\n" +
+	"\rexpiry_margin\x18\x0f \x01(\v2\x19.google.protobuf.DurationR\fexpiryMargin\x12:\n" +
+	"\vsteal_every\x18\x10 \x01(\v2\x19.google.protobuf.DurationR\n" +
+	"stealEvery\x12*\n" +
+	"\x0edebug_commands\x18\x11 \x01(\bH\aR\rdebugCommands\x88\x01\x01B\x14\n" +
+	"\x12_events_per_secondB\x17\n" +
+	"\x15_log_bytes_per_minuteB\x11\n" +
+	"\x0f_log_line_bytesB\x10\n" +
+	"\x0e_log_max_filesB\x16\n" +
+	"\x14_dump_hash_max_bytesB\x0e\n" +
+	"\f_beacon_rateB\x0f\n" +
+	"\r_beacon_burstB\x11\n" +
+	"\x0f_debug_commands\"\xde\x02\n" +
+	"\bLogBatch\x12\x17\n" +
+	"\aslot_id\x18\x01 \x01(\tR\x06slotId\x12\x19\n" +
+	"\bmatch_id\x18\x02 \x01(\tR\amatchId\x120\n" +
+	"\x05lines\x18\x03 \x03(\v2\x1a.agent.v1.LogBatch.LogLineR\x05lines\x12#\n" +
+	"\rdropped_lines\x18\x04 \x01(\rR\fdroppedLines\x12#\n" +
+	"\rdropped_bytes\x18\x05 \x01(\x04R\fdroppedBytes\x12)\n" +
+	"\x05dumps\x18\x06 \x03(\v2\x13.agent.v1.CrashDumpR\x05dumps\x1aw\n" +
+	"\aLogLine\x12*\n" +
+	"\x02at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12\x14\n" +
+	"\x05level\x18\x03 \x01(\tR\x05level\x12\x12\n" +
+	"\x04text\x18\x04 \x01(\tR\x04text\"\x9e\x01\n" +
+	"\tCrashDump\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x16\n" +
+	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x126\n" +
+	"\bmodified\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bmodified\x12\x19\n" +
+	"\bmatch_id\x18\x05 \x01(\tR\amatchId\"\xc2\x01\n" +
+	"\n" +
+	"NodeSample\x12\x17\n" +
+	"\anode_ip\x18\x01 \x01(\tR\x06nodeIp\x12\x17\n" +
+	"\aslot_id\x18\x02 \x01(\tR\x06slotId\x12#\n" +
+	"\rsteal_percent\x18\x03 \x01(\x01R\fstealPercent\x121\n" +
+	"\x06window\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x06window\x12*\n" +
+	"\x02at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x02atB\x91\x01\n" +
 	"\fcom.agent.v1B\n" +
 	"AgentProtoP\x01Z4github.com/runonflux/arena-oss/agent/natsapi;natsapi\xa2\x02\x03AXX\xaa\x02\bAgent.V1\xca\x02\bAgent\\V1\xe2\x02\x14Agent\\V1\\GPBMetadata\xea\x02\tAgent::V1b\x06proto3"
 
@@ -1590,7 +2263,7 @@ func file_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_agent_v1_agent_proto_goTypes = []any{
 	(SlotConfig_Recycle)(0),       // 0: agent.v1.SlotConfig.Recycle
 	(SlotConfig_Readiness)(0),     // 1: agent.v1.SlotConfig.Readiness
@@ -1607,37 +2280,62 @@ var file_agent_v1_agent_proto_goTypes = []any{
 	(*ControlReply)(nil),          // 12: agent.v1.ControlReply
 	(*SlotConfigRequest)(nil),     // 13: agent.v1.SlotConfigRequest
 	(*SlotConfig)(nil),            // 14: agent.v1.SlotConfig
-	(*MatchEvent_Confirmed)(nil),  // 15: agent.v1.MatchEvent.Confirmed
-	(*MatchEvent_Failed)(nil),     // 16: agent.v1.MatchEvent.Failed
-	(*MatchEvent_Ended)(nil),      // 17: agent.v1.MatchEvent.Ended
-	(*MatchEvent_Watchdog)(nil),   // 18: agent.v1.MatchEvent.Watchdog
-	(*Control_Restart)(nil),       // 19: agent.v1.Control.Restart
-	(*Control_ConfigChanged)(nil), // 20: agent.v1.Control.ConfigChanged
-	(*timestamppb.Timestamp)(nil), // 21: google.protobuf.Timestamp
+	(*AgentSettings)(nil),         // 15: agent.v1.AgentSettings
+	(*LogBatch)(nil),              // 16: agent.v1.LogBatch
+	(*CrashDump)(nil),             // 17: agent.v1.CrashDump
+	(*NodeSample)(nil),            // 18: agent.v1.NodeSample
+	(*MatchEvent_Confirmed)(nil),  // 19: agent.v1.MatchEvent.Confirmed
+	(*MatchEvent_Failed)(nil),     // 20: agent.v1.MatchEvent.Failed
+	(*MatchEvent_Ended)(nil),      // 21: agent.v1.MatchEvent.Ended
+	(*MatchEvent_Watchdog)(nil),   // 22: agent.v1.MatchEvent.Watchdog
+	(*Control_Restart)(nil),       // 23: agent.v1.Control.Restart
+	(*Control_ConfigChanged)(nil), // 24: agent.v1.Control.ConfigChanged
+	(*Control_DebugExit)(nil),     // 25: agent.v1.Control.DebugExit
+	(*LogBatch_LogLine)(nil),      // 26: agent.v1.LogBatch.LogLine
+	(*timestamppb.Timestamp)(nil), // 27: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 28: google.protobuf.Duration
 }
 var file_agent_v1_agent_proto_depIdxs = []int32{
 	3,  // 0: agent.v1.Announce.ports:type_name -> agent.v1.Port
 	4,  // 1: agent.v1.Announce.game:type_name -> agent.v1.Game
-	21, // 2: agent.v1.Announce.sent_at:type_name -> google.protobuf.Timestamp
+	27, // 2: agent.v1.Announce.sent_at:type_name -> google.protobuf.Timestamp
 	5,  // 3: agent.v1.Game.matches:type_name -> agent.v1.RunningMatch
-	21, // 4: agent.v1.Game.last_heartbeat:type_name -> google.protobuf.Timestamp
+	27, // 4: agent.v1.Game.last_heartbeat:type_name -> google.protobuf.Timestamp
 	7,  // 5: agent.v1.Match.players:type_name -> agent.v1.Player
-	21, // 6: agent.v1.Match.allocated_at:type_name -> google.protobuf.Timestamp
+	27, // 6: agent.v1.Match.allocated_at:type_name -> google.protobuf.Timestamp
 	6,  // 7: agent.v1.AllocateRequest.match:type_name -> agent.v1.Match
-	21, // 8: agent.v1.MatchEvent.at:type_name -> google.protobuf.Timestamp
-	15, // 9: agent.v1.MatchEvent.confirmed:type_name -> agent.v1.MatchEvent.Confirmed
-	16, // 10: agent.v1.MatchEvent.failed:type_name -> agent.v1.MatchEvent.Failed
-	17, // 11: agent.v1.MatchEvent.ended:type_name -> agent.v1.MatchEvent.Ended
-	18, // 12: agent.v1.MatchEvent.watchdog:type_name -> agent.v1.MatchEvent.Watchdog
-	19, // 13: agent.v1.Control.restart:type_name -> agent.v1.Control.Restart
-	20, // 14: agent.v1.Control.config_changed:type_name -> agent.v1.Control.ConfigChanged
-	0,  // 15: agent.v1.SlotConfig.recycle:type_name -> agent.v1.SlotConfig.Recycle
-	1,  // 16: agent.v1.SlotConfig.readiness:type_name -> agent.v1.SlotConfig.Readiness
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	27, // 8: agent.v1.MatchEvent.at:type_name -> google.protobuf.Timestamp
+	19, // 9: agent.v1.MatchEvent.confirmed:type_name -> agent.v1.MatchEvent.Confirmed
+	20, // 10: agent.v1.MatchEvent.failed:type_name -> agent.v1.MatchEvent.Failed
+	21, // 11: agent.v1.MatchEvent.ended:type_name -> agent.v1.MatchEvent.Ended
+	22, // 12: agent.v1.MatchEvent.watchdog:type_name -> agent.v1.MatchEvent.Watchdog
+	23, // 13: agent.v1.Control.restart:type_name -> agent.v1.Control.Restart
+	24, // 14: agent.v1.Control.config_changed:type_name -> agent.v1.Control.ConfigChanged
+	25, // 15: agent.v1.Control.debug_exit:type_name -> agent.v1.Control.DebugExit
+	0,  // 16: agent.v1.SlotConfig.recycle:type_name -> agent.v1.SlotConfig.Recycle
+	1,  // 17: agent.v1.SlotConfig.readiness:type_name -> agent.v1.SlotConfig.Readiness
+	15, // 18: agent.v1.SlotConfig.settings:type_name -> agent.v1.AgentSettings
+	27, // 19: agent.v1.SlotConfig.term_end:type_name -> google.protobuf.Timestamp
+	28, // 20: agent.v1.AgentSettings.announce:type_name -> google.protobuf.Duration
+	28, // 21: agent.v1.AgentSettings.heartbeat:type_name -> google.protobuf.Duration
+	28, // 22: agent.v1.AgentSettings.watchdog:type_name -> google.protobuf.Duration
+	28, // 23: agent.v1.AgentSettings.confirm:type_name -> google.protobuf.Duration
+	28, // 24: agent.v1.AgentSettings.jwks_refresh:type_name -> google.protobuf.Duration
+	28, // 25: agent.v1.AgentSettings.log_flush:type_name -> google.protobuf.Duration
+	28, // 26: agent.v1.AgentSettings.dump_scan:type_name -> google.protobuf.Duration
+	28, // 27: agent.v1.AgentSettings.expiry_margin:type_name -> google.protobuf.Duration
+	28, // 28: agent.v1.AgentSettings.steal_every:type_name -> google.protobuf.Duration
+	26, // 29: agent.v1.LogBatch.lines:type_name -> agent.v1.LogBatch.LogLine
+	17, // 30: agent.v1.LogBatch.dumps:type_name -> agent.v1.CrashDump
+	27, // 31: agent.v1.CrashDump.modified:type_name -> google.protobuf.Timestamp
+	28, // 32: agent.v1.NodeSample.window:type_name -> google.protobuf.Duration
+	27, // 33: agent.v1.NodeSample.at:type_name -> google.protobuf.Timestamp
+	27, // 34: agent.v1.LogBatch.LogLine.at:type_name -> google.protobuf.Timestamp
+	35, // [35:35] is the sub-list for method output_type
+	35, // [35:35] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_agent_v1_agent_proto_init() }
@@ -1656,14 +2354,16 @@ func file_agent_v1_agent_proto_init() {
 		(*Control_Drain)(nil),
 		(*Control_Restart_)(nil),
 		(*Control_ConfigChanged_)(nil),
+		(*Control_DebugExit_)(nil),
 	}
+	file_agent_v1_agent_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_v1_agent_proto_rawDesc), len(file_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   19,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
