@@ -385,7 +385,7 @@ func (s *Slot) State() *natsapi.Game {
 			Players: uint32(m.players), Confirmed: m.confirmed})
 	}
 	slices.SortFunc(g.Matches, func(a, b *natsapi.RunningMatch) int { return int(a.PublicPort) - int(b.PublicPort) })
-	free := len(busy) < len(s.cfg.Ports) && !(s.level0 && len(s.matches) > 0)
+	free := len(busy) < len(s.cfg.Ports) && (!s.level0 || len(s.matches) == 0)
 	g.Ready = s.sc != nil && s.gameReady && !s.drain && !s.restart && free
 	return g
 }
