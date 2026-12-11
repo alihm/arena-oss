@@ -155,14 +155,13 @@ func TestLogsAndSteal(t *testing.T) {
 	}
 	run(t, cfg)
 
-	m, err := samples.NextMsg(5 * time.Second) // the first sample: nothing moved yet
-	if err != nil {
+	if _, err := samples.NextMsg(5 * time.Second); err != nil { // the first sample: nothing moved yet
 		t.Fatalf("no CPU steal sample: %v", err)
 	}
 	writeStat(1000, 100) // 1000 more ticks since the last sample, 100 of them stolen
 	var s natsapi.NodeSample
 	for deadline := time.Now().Add(5 * time.Second); s.GetStealPercent() == 0 && time.Now().Before(deadline); {
-		if m, err = samples.NextMsg(time.Second); err == nil {
+		if m, err := samples.NextMsg(time.Second); err == nil {
 			_ = proto.Unmarshal(m.Data, &s)
 		}
 	}
@@ -176,7 +175,7 @@ func TestLogsAndSteal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fromGame, fromAgent bool
-	for deadline := time.Now().Add(5 * time.Second); !(fromGame && fromAgent) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(5 * time.Second); (!fromGame || !fromAgent) && time.Now().Before(deadline); {
 		m, err := logs.NextMsg(time.Second)
 		if err != nil {
 			continue
