@@ -24,7 +24,7 @@ func TestPassesConformance(t *testing.T) {
 			o := conformance.Options{
 				Image: images["game"], AgentImage: images["agent"], ClientImage: images["client"],
 				PortsWithin: 20 * time.Second, HelloWithin: 5 * time.Second, Heartbeat: time.Second, HeartbeatSlack: 400 * time.Millisecond,
-				ConfirmWithin: 3 * time.Second, ControlWithin: 2 * time.Second, MatchLength: 3 * time.Second, ExitWithin: 5 * time.Second,
+				ConfirmWithin: 3 * time.Second, ControlWithin: 2 * time.Second, MatchLength: 10 * time.Second, // room for the test clients' start (item 4) ExitWithin: 5 * time.Second,
 			}
 			for p := firstPort; p < firstPort+ports; p++ {
 				o.Ports = append(o.Ports, conformance.Port{Number: p, Protocol: conformance.UDP})

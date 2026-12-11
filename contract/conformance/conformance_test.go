@@ -98,6 +98,9 @@ func overClients(o Options, transport string) Options {
 	o.Ports = []Port{{7001, mockwire.Protocol(transport)}}
 	o.Env = append(o.Env, "MOCKGAME_PORTS=7001/"+transport, "MOCKGAME_JOINS=clients")
 	o.ClientImage, o.ClientEnv = clientImage, []string{"MOCKCLIENT_TRANSPORT=" + transport, "MOCKCLIENT_WITHIN=30s"}
+	// Item 4 needs a heartbeat after the bad seat's refusal, inside the match: a client container's start and its
+	// handshake can take most of 3 s on a loaded machine.
+	o.MatchLength = 10 * time.Second
 	return o
 }
 
