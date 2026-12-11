@@ -43,6 +43,13 @@ about how players talk to a game, only that the game asks the agent about each p
 `PLAYER_ID`, `SEAT`), checks the echo, and stays until the match ends. Build your own game's test client the same
 way, in its own image, and name it in the build's settings.
 
+## Images
+
+CI publishes the game as `sample-<version>` and its test client as `sample-client-<version>`, for amd64 and arm64,
+from `images/sample/` (the version is `images/sample/VERSION`; a published tag never changes). Both run as user
+65532 and need nothing else in the image. `make image-sample` builds them locally as `arena:sample-<version>` and
+`arena:sample-client-<version>`.
+
 ## Run the conformance suite
 
 ```sh

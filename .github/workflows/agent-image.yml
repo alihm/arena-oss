@@ -1,0 +1,28 @@
+# Publishes the FluxArena agent (arena plan P1.2 T08) as <repository>:agent-<images/agent/VERSION>, for linux/amd64
+# and linux/arm64: it runs beside every game server on Flux, and in driver mode beside `arena contract test`.
+name: agent image
+
+on:
+  push:
+    branches: [main]
+    paths: [images/agent/**, agent/**, contract/agentapi/**, contract/controlapi/**, contract/testkit/**, go.mod, go.sum, .github/workflows/agent-image.yml, .github/workflows/image-publish.yml, tools/versions.env]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-image
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    uses: ./.github/workflows/image-publish.yml
+    with:
+      name: agent
+      version-file: images/agent/VERSION
+      dockerfile: images/agent/Dockerfile
+      version-arg: true
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

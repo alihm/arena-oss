@@ -1,0 +1,100 @@
+# Builds one image for linux/amd64 and linux/arm64 and pushes it to Docker Hub as
+# <repository>:<name>-<VERSION file>, unless that tag already exists: tags are pushed once and never moved, since
+# FluxOS redeploys an app whose image digest changes (arena plan P1.1 F27) and users pin the version they run. A
+# change to an image therefore needs a new VERSION. Called by agent-image.yml and sample-image.yml (arena plan P1.2
+# T08); probe-image.yml and mockagent-image.yml predate it.
+#
+# Set in the repository's settings: the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub access token
+# with read and write), and the variable DOCKERHUB_REPOSITORY, e.g. <namespace>/arena.
+name: image publish
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: The tag's prefix, e.g. agent
+        type: string
+        required: true
+      version-file:
+        description: The file holding the image's x.y.z version
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+      target:
+        description: The Dockerfile's stage to build, if not the last
+        type: string
+        default: ""
+      version-arg:
+        description: Pass the version to the build as --build-arg VERSION
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: image
+        env:
+          REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          NAME: ${{ inputs.name }}
+          VERSION_FILE: ${{ inputs.version-file }}
+        run: |
+          if [ -z "$REPOSITORY" ]; then echo "::error::set the repository variable DOCKERHUB_REPOSITORY"; exit 1; fi
+          version=$(tr -d '[:space:]' < "$VERSION_FILE")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION_FILE is not x.y.z: $version"; exit 1; }
+          . tools/versions.env
+          echo "ref=$REPOSITORY:$NAME-$version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "go=$GO_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        env:
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login --username "$USERNAME" --password-stdin
+
+      - name: Skip a version already published
+        id: exists
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: |
+          if docker manifest inspect "$REF" >/dev/null 2>&1; then
+            echo "::notice::$REF is already on Docker Hub; tags are never moved, so nothing is pushed"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, test and push
+        if: steps.exists.outputs.found != 'true'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+          GO: ${{ steps.image.outputs.go }}
+          VERSION: ${{ steps.image.outputs.version }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          TARGET: ${{ inputs.target }}
+          VERSION_ARG: ${{ inputs.version-arg }}
+        run: |
+          args=(--platform linux/amd64,linux/arm64 --build-arg GO_VERSION="$GO" -f "$DOCKERFILE" -t "$REF" --push)
+          if [ -n "$TARGET" ]; then args+=(--target "$TARGET"); fi
+          if [ "$VERSION_ARG" = true ]; then args+=(--build-arg VERSION="$VERSION"); fi
+          docker buildx create --use
+          docker buildx build "${args[@]}" .
+          echo "::notice::pushed $REF"
+
+      - name: Log out
+        if: always()
+        run: docker logout

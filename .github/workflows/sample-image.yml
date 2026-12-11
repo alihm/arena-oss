@@ -1,0 +1,39 @@
+# Publishes the example game as FluxArena's sample server, <repository>:sample-<images/sample/VERSION>, and its test
+# client, <repository>:sample-client-<the same VERSION> (arena plan P1.2 T08, D18), for linux/amd64 and linux/arm64.
+name: sample images
+
+on:
+  push:
+    branches: [main]
+    paths: [images/sample/**, examples/echo-game/**, contract/agentapi/**, go.mod, go.sum, .github/workflows/sample-image.yml, .github/workflows/image-publish.yml, tools/versions.env]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sample-image
+  cancel-in-progress: false
+
+jobs:
+  game:
+    uses: ./.github/workflows/image-publish.yml
+    with:
+      name: sample
+      version-file: images/sample/VERSION
+      dockerfile: images/sample/Dockerfile
+      target: game
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  client:
+    uses: ./.github/workflows/image-publish.yml
+    with:
+      name: sample-client
+      version-file: images/sample/VERSION
+      dockerfile: images/sample/Dockerfile
+      target: client
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
