@@ -70,9 +70,11 @@ ui-visual: ## Nothing to do: no UI in arena-oss
 ui-a11y: ## Nothing to do: no UI in arena-oss
 	@echo "ui-a11y: no UI in arena-oss"
 
-build: ## Build the commands into bin/ (the CLI as bin/arena), and the contract's TypeScript and C# clients
+build: ## Build the commands into bin/ (the CLI as bin/arena, the example game as bin/echo-game and bin/echo-client), and the contract's TypeScript and C# clients
 	go build -o bin/arena ./cli
 	go build -o bin/ ./contract/testkit/cmd/... ./images/...
+	go build -o bin/echo-game ./examples/echo-game
+	go build -o bin/echo-client ./examples/echo-game/client
 	cd contract/ts && npm ci --no-audit --no-fund --silent && npm run -s build
 	dotnet build contract/csharp -c Release -v quiet
 
