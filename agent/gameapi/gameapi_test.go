@@ -240,7 +240,7 @@ func TestLevel0Match(t *testing.T) {
 // TestLevel0MaxDuration: a level 0 game that does not end its match by maxDurationS is asked to restart at once.
 func TestLevel0MaxDuration(t *testing.T) {
 	r := newRig(t, true)
-	r.game(0, mockgame.Misbehaviour{IgnoreMaxDuration: true})
+	r.gameFor(0, mockgame.Misbehaviour{IgnoreMaxDuration: true}, wait) // plays past its 1 s maximum
 	m := r.match("m1", 1)
 	r.allocate(m)
 	r.event("m1") // confirmed
