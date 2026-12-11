@@ -1,12 +1,13 @@
 // Command arena is the FluxArena CLI (Project Structure › arena-oss). It has one command so far:
 //
-//	arena contract test --image <ref> --agent-image <ref> [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...
+//	arena contract test --image <ref> --agent-image <ref> [--agent-binary <path>] [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...
 //	                    [--client-image <ref> [--client-env KEY=VALUE]...] [--json]
 //
 // runs the Arena Contract's conformance suite, levels 0 and 1 (contract/conformance, arena plan P1.2 T02), against a
 // game image on this machine's Docker and prints the report. --ports are the build's container ports with their
 // protocol (udp, tcp or both; default 7001/udp). --agent-image is the mock agent image (images/mockagent);
-// ARENA_MOCKAGENT_IMAGE sets it too. --client-image is the build's test client, which joins the game as a player
+// ARENA_MOCKAGENT_IMAGE sets it too. With the agent's own image (images/agent) and --agent-binary /agent, the suite
+// runs the real agent in its driver mode instead (arena plan P1.2 T04). --client-image is the build's test client, which joins the game as a player
 // (plan P1.2 D14): without it, a game that only admits players who connect cannot pass level 1. It exits 0 when the
 // game passes, 1 when a check fails or could not run, and 2 when the suite itself cannot run.
 package main
@@ -33,7 +34,7 @@ func main() {
 	os.Exit(code)
 }
 
-const usage = "usage: arena contract test --image <ref> --agent-image <ref> [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...\n" +
+const usage = "usage: arena contract test --image <ref> --agent-image <ref> [--agent-binary <path>] [--ports 7001/udp,7002/tcp] [--env KEY=VALUE]...\n" +
 	"                           [--client-image <ref> [--client-env KEY=VALUE]...] [--json]"
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -88,6 +89,7 @@ func parse(args []string, stderr io.Writer) (conformance.Options, bool, error) {
 	fs.Var(&clientEnv, "client-env", "an environment variable of the test client, KEY=VALUE (repeatable)")
 	fs.StringVar(&o.Image, "image", "", "the game image to check")
 	fs.StringVar(&o.AgentImage, "agent-image", os.Getenv("ARENA_MOCKAGENT_IMAGE"), "the mock agent image (images/mockagent)")
+	fs.StringVar(&o.AgentBinary, "agent-binary", "", "the command in the agent image (default /mockagent; /agent in the agent's own image)")
 	fs.Var(&env, "env", "an environment variable of the build, KEY=VALUE (repeatable)")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	if err := fs.Parse(args); err != nil {

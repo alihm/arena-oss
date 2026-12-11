@@ -28,6 +28,33 @@ import (
 // It listens on the container's loopback only and is reached through `docker exec` (DockerExec), so nothing is
 // published on the host and no firewall stands between the test and the agent.
 
+// Driven is what the driver API steers: the mock agent, or a real agent in its driver mode (arena-oss agent,
+// arena plan P1.2 T04), so the conformance suite runs a game against either.
+type Driven interface {
+	// Observed is everything the game did so far.
+	Observed() Observations
+	// CertSHA256 is the slot certificate's SHA-256 (hex), which clients pin; Secret the slot secret.
+	CertSHA256() string
+	Secret() string
+	// Allocate hands m to the game, filling in what the agent adds (slot ID, contract, seq).
+	Allocate(m agentapi.MatchContext) (agentapi.MatchContext, error)
+	// RequestRestart asks the game to exit with code 0: after its match, or at once with now.
+	RequestRestart(now bool) error
+	// Seat is a seat token the agent accepts for playerID in matchID.
+	Seat(matchID, playerID string) (string, error)
+}
+
+// SeatRequest asks for a seat token the agent accepts.
+type SeatRequest struct {
+	MatchID  string `json:"matchId"`
+	PlayerID string `json:"playerId"`
+}
+
+// SeatReply is the seat token.
+type SeatReply struct {
+	Seat string `json:"seat"`
+}
+
 // RestartRequest asks the game to exit with code 0 (RequestRestart).
 type RestartRequest struct {
 	Now bool `json:"now"`
@@ -66,8 +93,14 @@ type CertReply struct {
 // probeEvery is how often a probe retries a port that does not answer yet.
 const probeEvery = 200 * time.Millisecond
 
-// Driver serves the driver API.
-func (a *Agent) Driver() http.Handler {
+// Driver serves the mock agent's driver API.
+func (a *Agent) Driver() http.Handler { return NewDriver(a) }
+
+// Seat is the seat token the mock agent accepts by default: Seat(matchID, playerID).
+func (a *Agent) Seat(matchID, playerID string) (string, error) { return Seat(matchID, playerID), nil }
+
+// NewDriver serves the driver API for a.
+func NewDriver(a Driven) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /observed", func(w http.ResponseWriter, _ *http.Request) { reply(w, a.Observed(), nil) })
 	mux.HandleFunc("GET /cert", func(w http.ResponseWriter, _ *http.Request) { reply(w, CertReply{a.CertSHA256()}, nil) })
@@ -103,13 +136,20 @@ func (a *Agent) Driver() http.Handler {
 	mux.HandleFunc("POST /call", func(w http.ResponseWriter, r *http.Request) {
 		var req CallRequest
 		if decode(w, r, &req) {
-			reply(w, a.call(r.Context(), req), nil)
+			reply(w, call(r.Context(), req, a.Secret()), nil)
+		}
+	})
+	mux.HandleFunc("POST /seat", func(w http.ResponseWriter, r *http.Request) {
+		var req SeatRequest
+		if decode(w, r, &req) {
+			seat, err := a.Seat(req.MatchID, req.PlayerID)
+			reply(w, SeatReply{seat}, err)
 		}
 	})
 	return mux
 }
 
-func (a *Agent) call(ctx context.Context, req CallRequest) CallReply {
+func call(ctx context.Context, req CallRequest, secret string) CallReply {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
 	defer cancel()
 	var body io.Reader
@@ -124,7 +164,7 @@ func (a *Agent) call(ctx context.Context, req CallRequest) CallReply {
 		hr.Header.Set("Content-Type", "application/json")
 	}
 	if req.Secret {
-		hr.Header.Set("Authorization", "Bearer "+a.cfg.Secret)
+		hr.Header.Set("Authorization", "Bearer "+secret)
 	}
 	began := time.Now()
 	resp, err := http.DefaultClient.Do(hr)
@@ -213,6 +253,17 @@ func (r *Remote) Allocate(ctx context.Context, m agentapi.MatchContext) (agentap
 	var out agentapi.MatchContext
 	err := r.do(ctx, http.MethodPost, "/allocate", m, &out)
 	return out, err
+}
+
+// Seat returns a seat token the agent accepts for playerID in matchID. A driver without the seat endpoint (a mock
+// agent before 0.3.0) gets Seat's.
+func (r *Remote) Seat(ctx context.Context, matchID, playerID string) (string, error) {
+	var out SeatReply
+	err := r.do(ctx, http.MethodPost, "/seat", SeatRequest{matchID, playerID}, &out)
+	if err != nil && strings.Contains(err.Error(), "404") {
+		return Seat(matchID, playerID), nil
+	}
+	return out.Seat, err
 }
 
 // RequestRestart asks the game to exit with code 0, as Agent.RequestRestart.

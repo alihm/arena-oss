@@ -31,8 +31,11 @@ type Options struct {
 	Ports []Port
 	// Env is the build's own environment variables, KEY=VALUE (Architecture › Game configuration and secrets).
 	Env []string
-	// AgentImage is the mock agent's image (images/mockagent).
+	// AgentImage is the agent's image: the mock agent's (images/mockagent), or the agent's own, which runs the same
+	// commands in its driver mode (arena plan P1.2 T04).
 	AgentImage string
+	// AgentBinary is the path of the command in AgentImage (default "/mockagent"; "/agent" in the agent's image).
+	AgentBinary string
 	// ClientImage is the build's test client (plan P1.2 D14): an image that joins the game as a player. The suite
 	// runs it twice per match on the app's network, once with a good seat and once with a bad one, with GAME_HOST,
 	// GAME_PORT, MATCH_ID, PLAYER_ID, SEAT and SLOT_CERT_SHA256 set. Without it, item 4 runs only for a game that
@@ -118,6 +121,9 @@ func (o *Options) defaults() error {
 	}
 	if o.Docker == "" {
 		o.Docker = "docker"
+	}
+	if o.AgentBinary == "" {
+		o.AgentBinary = "/mockagent"
 	}
 	if o.App == "" {
 		b := make([]byte, 4)

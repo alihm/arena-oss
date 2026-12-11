@@ -91,13 +91,31 @@ const certValidity = 13 * 24 * time.Hour
 // WriteSlotCert writes a self-signed ECDSA P-256 certificate and its key into dir (CertFile, KeyFile, mode 0600),
 // as fleet's minted slot certificate reaches the agent (plan P1.3 T03), and returns the certificate's SHA-256.
 func WriteSlotCert(dir string) (string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	cert, key, sum, err := SlotCert()
 	if err != nil {
 		return "", err
 	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	for name, b := range map[string][]byte{CertFile: cert, KeyFile: key} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return sum, nil
+}
+
+// SlotCert makes a self-signed ECDSA P-256 slot certificate and returns it and its key in PEM, and the
+// certificate's SHA-256 (hex).
+func SlotCert() (certPEM, keyPEM []byte, sha string, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, "", err
+	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
@@ -107,22 +125,15 @@ func WriteSlotCert(dir string) (string, error) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	for name, block := range map[string]*pem.Block{CertFile: {Type: "CERTIFICATE", Bytes: der}, KeyFile: {Type: "PRIVATE KEY", Bytes: keyDER}} {
-		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0o600); err != nil {
-			return "", err
-		}
+		return nil, nil, "", err
 	}
 	sum := sha256.Sum256(der)
-	return hex.EncodeToString(sum[:]), nil
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), hex.EncodeToString(sum[:]), nil
 }
 
 // ServerTLS loads the slot certificate from dir for a server speaking protos.

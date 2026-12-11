@@ -18,9 +18,8 @@ import (
 	"github.com/runonflux/arena-oss/contract/testkit/mockagent"
 )
 
-// The mock agent image's binary and its driver address inside the container (contract/testkit/cmd/mockagent).
+// The agent's driver address inside its container, and the contract's ports (contract/testkit/cmd/mockagent).
 const (
-	agentBinary = "/mockagent"
 	driverAddr  = "127.0.0.1:7090"
 	agentPort   = 7070 // the agent API (plan P1.2 D1)
 	controlPort = 7071 // the control API's default (plan P1.2 D1)
@@ -112,7 +111,13 @@ func (s *session) start(ctx context.Context) error {
 	}
 	s.logf("starting the mock agent %s (%s); the game runs as %d:%d", s.agent, s.o.AgentImage, uid, gid)
 	s.created = append(s.created, s.agent)
+	ports := make([]string, len(s.o.Ports))
+	for i, p := range s.o.Ports {
+		ports[i] = strconv.Itoa(p.Number)
+	}
+	// The agent's own image (driver mode) reads the game's host and ports as in a slot; the mock agent ignores them.
 	args := []string{"run", "-d", "--name", s.agent, "--hostname", "agent", "--network", s.net, "--label", label,
+		"-e", "GAME_HOST=" + s.game, "-e", "GAME_PORTS=" + strings.Join(ports, ","),
 		"-v", s.vol + ":/game", s.o.AgentImage, "serve", "-slot", "slot-" + s.o.App, "-data", "/game",
 		"-heartbeat-ms", strconv.FormatInt(s.o.Heartbeat.Milliseconds(), 10)}
 	if uid != 0 || gid != 0 { // .arena/ is the game's (plan P1.2 D16)
@@ -121,7 +126,7 @@ func (s *session) start(ctx context.Context) error {
 	if _, err := s.docker(ctx, args...); err != nil {
 		return err
 	}
-	s.remote = mockagent.NewRemote(mockagent.DockerExec(s.o.Docker, s.agent, agentBinary, driverAddr))
+	s.remote = mockagent.NewRemote(mockagent.DockerExec(s.o.Docker, s.agent, s.o.AgentBinary, driverAddr))
 	deadline := time.Now().Add(s.o.PortsWithin)
 	for {
 		_, err := s.remote.Observed(ctx)
@@ -320,7 +325,7 @@ func (s *session) checkPorts(ctx context.Context, started time.Time) error {
 
 // listening lists the sockets in the game's network namespace, from a sidecar of the agent image.
 func (s *session) listening(ctx context.Context) ([]mockagent.Socket, error) {
-	out, err := s.docker(ctx, "run", "--rm", "--network", "container:"+s.game, "--entrypoint", agentBinary,
+	out, err := s.docker(ctx, "run", "--rm", "--network", "container:"+s.game, "--entrypoint", s.o.AgentBinary,
 		s.o.AgentImage, "listening")
 	if err != nil {
 		return nil, err
@@ -405,10 +410,14 @@ func caps(h agentapi.Hello) []string {
 // match hands out match n: two players, one whose seat the agent accepts and one whose seat it refuses.
 func (s *session) match(ctx context.Context, n int) (agentapi.MatchContext, error) {
 	id := fmt.Sprintf("m_%s_%d", s.o.App, n)
+	seat, err := s.remote.Seat(ctx, id, goodPlayer)
+	if err != nil {
+		return agentapi.MatchContext{}, err
+	}
 	m, err := s.remote.Allocate(ctx, agentapi.MatchContext{
 		MatchId: id, MatchToken: "conformance", Port: s.o.Ports[0].Number, ContainerPort: s.o.Ports[0].Number,
 		MaxDurationS: int(s.o.MatchLength / time.Second),
-		Players:      []agentapi.Player{{PlayerId: goodPlayer, Seat: mockagent.Seat(id, goodPlayer)}, {PlayerId: badPlayer, Seat: badSeat}},
+		Players:      []agentapi.Player{{PlayerId: goodPlayer, Seat: seat}, {PlayerId: badPlayer, Seat: badSeat}},
 	})
 	if err == nil {
 		s.logf("match %s handed out", id)
