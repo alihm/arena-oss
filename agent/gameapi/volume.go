@@ -91,6 +91,27 @@ func (s *Slot) WriteSecrets(secret string, cert, key []byte) error {
 	return s.root.Lchown(arena(tlsDir), s.uid, s.gid)
 }
 
+// WriteNextTLS writes the next certificate and key, which fleet mints at day 10, to .arena/tls/cert.next.pem and
+// key.next.pem (0600), or removes them when cert is empty: the next pair became the current one (Architecture ›
+// Per-deployment secrets and TLS, Rotation). The game loads them itself; the agent calls no tls/reload before the
+// control API's client (arena plan P1.3 D17).
+func (s *Slot) WriteNextTLS(cert, key []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, b := range map[string][]byte{path.Join(tlsDir, "cert.next.pem"): cert, path.Join(tlsDir, "key.next.pem"): key} {
+		if len(cert) == 0 {
+			if err := s.root.Remove(arena(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if err := s.write(name, b, privateMode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeMatch writes match.json for a level 0 game, and for any game that reads it. s.mu is held.
 func (s *Slot) writeMatch(m agentapi.MatchContext) error {
 	b, err := json.Marshal(m)

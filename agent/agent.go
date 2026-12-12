@@ -47,10 +47,12 @@ type Agent struct {
 	slot        *gameapi.Slot
 	changed     chan struct{} // announce now
 	reconfigure chan struct{} // ask for the slot config again
-	base        *slog.Logger  // cfg.Log before the tee (extras.go)
-	tun         tunables      // the agent's settings in force; mu guards it
-	stop        context.CancelCauseFunc
-	beacon      *beacon.Beacon
+	// secretsVersion is the version of the secrets written to .arena/ (arena plan P1.3 D14); only configure uses it.
+	secretsVersion string
+	base           *slog.Logger // cfg.Log before the tee (extras.go)
+	tun            tunables     // the agent's settings in force; mu guards it
+	stop           context.CancelCauseFunc
+	beacon         *beacon.Beacon
 
 	mu      sync.Mutex
 	nc      *nats.Conn

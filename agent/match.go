@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -20,6 +21,7 @@ const (
 	allocateSubject = "slot.%s.allocate"
 	controlSubject  = "slot.%s.control"
 	configSubject   = "slot.%s.config"
+	secretsSubject  = "slot.%s.secrets"
 	matchSubject    = "slot.%s.match"
 )
 
@@ -161,6 +163,7 @@ func (a *Agent) configure(ctx context.Context, nc *nats.Conn) {
 		}
 		if err == nil {
 			a.applySettings(sc.GetSettings())
+			err = a.syncSecrets(ctx, nc, sc.GetSecretsVersion())
 		}
 		wait := a.cfg.RetryWait
 		if err != nil {
@@ -181,6 +184,41 @@ func (a *Agent) configure(ctx context.Context, nc *nats.Conn) {
 		case <-a.reconfigure:
 		}
 	}
+}
+
+// syncSecrets fetches the slot's secrets from slot.<id>.secrets when the config names a version the agent does not
+// hold, and writes them to .arena/ (arena plan P1.3 D14): the slot secret as 64 hex characters (P1.2 D9), the
+// certificate and key, and the next pair while fleet's rotation has one. Only configure calls it.
+func (a *Agent) syncSecrets(ctx context.Context, nc *nats.Conn, version string) error {
+	if version == "" || version == a.secretsVersion {
+		return nil
+	}
+	b, err := proto.Marshal(&natsapi.SlotSecretsRequest{Version: a.secretsVersion})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.cfg.RequestTimeout)
+	defer cancel()
+	msg, err := nc.RequestWithContext(ctx, fmt.Sprintf(secretsSubject, a.cfg.SlotID), b)
+	if err != nil {
+		return fmt.Errorf("slot secrets: %w", err)
+	}
+	var s natsapi.SlotSecrets
+	if err := proto.Unmarshal(msg.Data, &s); err != nil {
+		return fmt.Errorf("slot secrets: %w", err)
+	}
+	if len(s.GetSlotSecret()) == 0 || s.GetCertPem() == "" || s.GetKeyPem() == "" {
+		return errors.New("slot secrets: fleet sent an incomplete bundle")
+	}
+	if err := a.slot.WriteSecrets(hex.EncodeToString(s.GetSlotSecret()), []byte(s.GetCertPem()), []byte(s.GetKeyPem())); err != nil {
+		return fmt.Errorf("slot secrets: %w", err)
+	}
+	if err := a.slot.WriteNextTLS([]byte(s.GetNextCertPem()), []byte(s.GetNextKeyPem())); err != nil {
+		return fmt.Errorf("slot secrets: %w", err)
+	}
+	a.secretsVersion = s.GetVersion()
+	a.cfg.Log.Info("slot secrets written", "version", s.GetVersion(), "cert", s.GetCertSha256(), "next", s.GetNextCertSha256())
+	return nil
 }
 
 func (a *Agent) fetchConfig(ctx context.Context, nc *nats.Conn, version string) (*natsapi.SlotConfig, error) {
