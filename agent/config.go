@@ -25,6 +25,10 @@ type Config struct {
 	BootstrapToken string
 	// NATSURLs are the agents' NATS servers, tried in turn (NATS_URLS, comma-separated).
 	NATSURLs []string
+	// CAPin, when set, is the SHA-256 of the CA the agents' NATS server must present (NATS_CA_SHA256, hex; arena plan
+	// P1.2 D33): every connection is then TLS, verified against that CA alone. Without it a tls:// URL is verified
+	// against the system's roots.
+	CAPin []byte
 	// NodeIP is the node's IP (FLUX_NODE_HOST_IP, set by FluxOS).
 	NodeIP string
 	// GamePorts are the game's container ports and PublicPorts the public ports they map to, in the same order
@@ -85,6 +89,9 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 	var err error
+	if c.CAPin, err = ParseCAPin(getenv("NATS_CA_SHA256")); err != nil {
+		return c, fmt.Errorf("NATS_CA_SHA256: %w", err)
+	}
 	if c.GamePorts, err = ParsePorts(getenv("GAME_PORTS")); err != nil {
 		return c, fmt.Errorf("GAME_PORTS: %w", err)
 	}

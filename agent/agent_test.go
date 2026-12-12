@@ -71,6 +71,10 @@ func TestFromEnv(t *testing.T) {
 		c.Game.LogDir != "logs" || c.Game.DumpDir != "crash" {
 		t.Errorf("%+v %v", c, err)
 	}
+	pinned := maps(env, "NATS_CA_SHA256", strings.Repeat("0f", 32))
+	if c, err := FromEnv(func(k string) string { return pinned[k] }); err != nil || len(c.CAPin) != 32 || c.CAPin[0] != 0x0f {
+		t.Errorf("NATS_CA_SHA256: %x %v", c.CAPin, err)
+	}
 	for env, want := range map[[2]string][2]string{
 		{"/data/logs", "/game/crash"}: {"logs", "crash"}, {"/game/x/../y", "/data"}: {"y", "."}, {"rel/logs", ""}: {"rel/logs", "crash"},
 	} {
@@ -81,7 +85,7 @@ func TestFromEnv(t *testing.T) {
 		}
 	}
 	for k, v := range map[string]string{"SLOT_ID": "a.b", "NATS_URLS": "", "FLUX_NODE_HOST_IP": "node", "PUBLIC_PORTS": "23411-23414",
-		"GAME_PORTS": "70000", "GAME_LOG_DIR": "/etc", "GAME_DUMP_DIR": "/data/../etc"} {
+		"GAME_PORTS": "70000", "GAME_LOG_DIR": "/etc", "GAME_DUMP_DIR": "/data/../etc", "NATS_CA_SHA256": "abc"} {
 		bad := maps(env, k, v)
 		if _, err := FromEnv(func(k string) string { return bad[k] }); err == nil {
 			t.Errorf("%s=%q accepted", k, v)

@@ -1,7 +1,9 @@
 // Command agent is the FluxArena agent, the entrypoint of the agent container that runs beside every game server
 // (Architecture › The agent; package agent). Without arguments it runs the slot from its environment: SLOT_ID,
 // BOOTSTRAP_TOKEN, NATS_URLS, GAME_HOST, GAME_PORTS, PUBLIC_PORTS, and FLUX_NODE_HOST_IP, which FluxOS sets;
-// AGENT_STATE_DIR moves its state folder from /agent and AGENT_GAME_DIR the game's volume from /game.
+// AGENT_STATE_DIR moves its state folder from /agent and AGENT_GAME_DIR the game's volume from /game. NATS_CA_SHA256,
+// the SHA-256 of a CA certificate in hex, makes every NATS connection TLS verified against that CA alone, which the
+// server presents in its chain (arena plan P1.2 D33); without it a tls:// URL is checked with the system's roots.
 //
 // For the conformance suite (arena plan P1.2 T04) it also runs the commands of the suite's mock agent:
 //

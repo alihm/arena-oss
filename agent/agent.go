@@ -169,7 +169,10 @@ func (a *Agent) dial(withToken bool) (*nats.Conn, error) {
 	if withToken {
 		opts = append(opts, nats.Token(a.cfg.BootstrapToken))
 	}
-	if a.cfg.Dialer != nil {
+	switch {
+	case a.cfg.CAPin != nil:
+		opts = append(opts, (&pinned{pin: a.cfg.CAPin, next: a.cfg.Dialer}).options()...)
+	case a.cfg.Dialer != nil:
 		opts = append(opts, nats.SetCustomDialer(a.cfg.Dialer))
 	}
 	var servers string
